@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<launch>
+  <!-- Offline replay: feed recorded packets (nebula_msgs/NebulaPackets) back
+       through the decoder. Record with the online driver's `vanjee_packets`
+       topic (rosbag2), then:
+         ros2 launch nebula_vanjee vanjee_offline.xml sensor_model:=Vanjee760 -->
+  <arg name="sensor_model" default="Vanjee760"/>
+  <arg name="config_file" default="$(find-pkg-share nebula_vanjee)/config/$(var sensor_model).param.yaml"/>
+
+  <node_container pkg="rclcpp_components" exec="component_container" name="vanjee_offline_container" namespace="">
+    <composable_node pkg="nebula_vanjee" plugin="nebula::ros::VanjeeRosWrapper" name="vanjee_ros_wrapper">
+      <param from="$(var config_file)" allow_substs="true"/>
+      <param name="launch_hw" value="false"/>
+      <param name="sensor_model" value="$(var sensor_model)"/>
+    </composable_node>
+  </node_container>
+</launch>

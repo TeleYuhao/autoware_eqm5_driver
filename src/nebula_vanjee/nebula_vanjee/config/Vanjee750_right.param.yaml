@@ -1,0 +1,60 @@
+# Vanjee 750 右（EQM5）: 雷达 192.168.10.50 → 主机 :5001，750E 标定
+# Vehicle reference: 750 left = host 192.168.10.88:4001, sensor 192.168.10.40
+# with Vanjee_750E_{VA,HA}.csv (eqm5 sensor kit + vendor config/config.yaml)
+#
+# Calibration: vendor CSV tables with a 20-entry margin per side;
+# active region = (table_rows - 40) x (table_cols - 40):
+#   750E: 190x340 -> 150 lines x 300 columns (deployed left/right units)
+#   750B: 150x360 -> 110 lines x 320 columns
+# The tables shipped with this package are copies of the vendor files.
+
+/**:
+  ros__parameters:
+    sensor_model: Vanjee750
+    launch_hw: true
+    frame_id: right_lidar
+
+    connection:
+      host_ip: 192.168.10.88
+      sensor_ip: 192.168.10.50
+      data_port: 5001
+      multicast_ip: "0.0.0.0"
+      sensor_difop_port: 3333
+      send_difop: false
+      udp_socket_receive_buffer_size_bytes: 1000000
+
+    decoder:
+      min_range: 0.01
+      max_range: 30.0
+      return_mode: Dual
+      use_sensor_time: false
+      azimuth_min_deg: 0.0
+      azimuth_max_deg: 360.0
+
+    calibration:
+      horizontal_angle_file: $(find-pkg-share vanjee_decoders)/calibration/Vanjee_750E_HA.csv
+      vertical_angle_file: $(find-pkg-share vanjee_decoders)/calibration/Vanjee_750E_VA.csv
+
+    diagnostics:
+      pointcloud_publish_rate:
+        frequency_ok:
+          min_hz: 9.0
+          max_hz: 11.0
+        frequency_warn:
+          min_hz: 8.0
+          max_hz: 12.0
+        num_frame_transition: 1
+      packet_liveness:
+        timeout_ms: 1000
+
+    # Optional output topics. Autoware 1.8.0 consumes only vanjee_points
+    # (remapped to pointcloud_raw_ex); the AW legacy layouts stay disabled so
+    # they do not appear in the graph. pointcloud_raw is kept for the
+    # four-lidar self-test / vendor comparison; packets for replay + probe
+    # (internally subscription-gated, so idle cost is zero).
+    publish:
+      aw_points: false
+      aw_points_ex: false
+      pointcloud_raw: true
+      packets: true
+      debug: false

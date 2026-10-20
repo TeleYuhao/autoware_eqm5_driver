@@ -1,0 +1,20 @@
+# colcon 构建产物
+build/
+install/
+log/
+
+# 一键启动脚本运行日志(sensor_logs/)与各处运行时产物
+sensor_logs/
+demo/pic/
+
+# 抓包/自测数据
+*.bin
+*.raw
+src/eqm5_ins570d/build_selftest/
+
+# 编译中间产物
+*.o
+
+# Python
+__pycache__/
+*.pyc

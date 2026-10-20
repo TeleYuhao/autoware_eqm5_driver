@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# =============================================================================
+# EQM5 车端传感器一键启动脚本
+#
+# 用法:
+#   ./start_all_sensors.sh                 # 启动全部: 相机 + 4雷达 + INS + 底盘CAN
+#   ./start_all_sensors.sh camera lidar    # 只启动指定组件
+#   ./start_all_sensors.sh status          # 查看运行状态
+#   ./start_all_sensors.sh stop            # 停止全部
+#   ./start_all_sensors.sh stop camera     # 停止指定组件
+#
+# 组件: camera(7路GMSL相机) lidar(4×Vanjee雷达) ins(INS570D组合导航) can(线控底盘)
+#
+# 可用环境变量覆盖默认配置(均可不设):
+#   CAMERA_MASK=223        相机掩码, 223 = 全部7路(端口{0,1,2,3,4,6,7}, 5号槽空)
+#   CAMERA_FPS_CAP=        ROS2发布帧率上限, 空 = 不限流(采集帧率不变)
+#   INS_PORT=/dev/ttysWK1  INS570D 串口
+#   INS_BAUD=115200        INS570D 波特率(另一档 230400, 以抓包实测为准)
+#   CAN_MODE=0             底盘模式: 0自动驾驶 1纵向标定(不控横向) 2横向标定(不控纵向)
+#   LIDAR_ARGS=""          雷达 launch 附加参数, 如 "launch_hw:=false"
+#
+# 各组件日志: sensor_logs/<组件名>.log
+# =============================================================================
+set -u
+
+WS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_DIR="$WS_DIR/sensor_logs"
+mkdir -p "$LOG_DIR"
+
+CAMERA_MASK="${CAMERA_MASK:-223}"
+CAMERA_FPS_CAP="${CAMERA_FPS_CAP:-10}"
+INS_PORT="${INS_PORT:-/dev/ttysWK1}"
+INS_BAUD="${INS_BAUD:-115200}"
+CAN_MODE="${CAN_MODE:-0}"
+LIDAR_ARGS="${LIDAR_ARGS:-}"
+
+ALL_COMPONENTS="camera lidar ins can"
+ROS_HUMBLE_SETUP="/opt/ros/humble/setup.bash"
+WS_SETUP="$WS_DIR/install/setup.bash"
+
+log() { echo "[$(date '+%F %T')] $*"; }
+die() { log "ERROR: $*"; exit 1; }
+
+pidfile() { echo "$LOG_DIR/$1.pid"; }
+
+is_running() {
+    local pf pid
+    pf="$(pidfile "$1")"
+    [ -f "$pf" ] || return 1
+    pid="$(cat "$pf" 2>/dev/null)"
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+source_ros() {
+    [ -f "$ROS_HUMBLE_SETUP" ] || die "未找到 $ROS_HUMBLE_SETUP, 请先安装 ROS 2 Humble"
+    [ -f "$WS_SETUP" ] || die "未找到 $WS_SETUP, 请先在工作空间根目录执行 colcon build"
+    # ROS 的 setup.bash 在 set -u 下会因 AMENT_TRACE_SETUP_FILES 等未定义变量报错, 临时关闭
+    set +u
+    # shellcheck disable=SC1090
+    source "$ROS_HUMBLE_SETUP"
+    # shellcheck disable=SC1090
+    source "$WS_SETUP"
+    set -u
+}
+
+# ---------------------------------------------------------------- 启动: 相机
+start_camera() {
+    if is_running camera; then
+        log "camera 已在运行 (PID $(cat "$(pidfile camera)")), 跳过"
+        return 0
+    fi
+    [ -x "$WS_DIR/camera_drive/tztek_camera.sh" ] || die "未找到 $WS_DIR/camera_drive/tztek_camera.sh"
+    # tztek_camera.sh 内部有 sudo 操作(解码库拷贝/设备节点授权), 先缓存凭据避免后台卡在密码提示
+    if ! sudo -n true 2>/dev/null; then
+        log "camera 启动需要 sudo 权限, 如有提示请输入密码"
+        sudo -v || die "sudo 验证失败, 无法启动相机"
+    fi
+    # setsid: 组件独立进程组, 停止时可整组杀掉(tztek 脚本与其子进程 ros2_demo)
+    log "启动相机: 掩码=$CAMERA_MASK 帧率上限=${CAMERA_FPS_CAP:-不限} (日志 sensor_logs/camera.log)"
+    (
+        cd "$WS_DIR/camera_drive" || exit 1
+        if [ -n "$CAMERA_FPS_CAP" ]; then
+            exec setsid ./tztek_camera.sh ros2 "$CAMERA_MASK" "$CAMERA_FPS_CAP"
+        else
+            exec setsid ./tztek_camera.sh ros2 "$CAMERA_MASK"
+        fi
+    ) >"$LOG_DIR/camera.log" 2>&1 &
+    echo $! > "$(pidfile camera)"
+}
+
+# ---------------------------------------------------------------- 启动: 雷达
+start_lidar() {
+    if is_running lidar; then
+        log "lidar 已在运行 (PID $(cat "$(pidfile lidar)")), 跳过"
+        return 0
+    fi
+    log "启动激光雷达 ×4 (760前/后 + 750左/右) (日志 sensor_logs/lidar.log)"
+    setsid nohup ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml $LIDAR_ARGS \
+        >"$LOG_DIR/lidar.log" 2>&1 &
+    echo $! > "$(pidfile lidar)"
+}
+
+# ---------------------------------------------------------------- 启动: INS
+start_ins() {
+    if is_running ins; then
+        log "ins 已在运行 (PID $(cat "$(pidfile ins)")), 跳过"
+        return 0
+    fi
+    [ -e "$INS_PORT" ] || log "WARN: 串口 $INS_PORT 不存在, INS 将进入重连等待"
+    log "启动 INS570D: $INS_PORT @$INS_BAUD (日志 sensor_logs/ins.log)"
+    setsid nohup ros2 launch eqm5_ins570d ins570d.launch.py \
+        serial_port:="$INS_PORT" baudrate:="$INS_BAUD" \
+        >"$LOG_DIR/ins.log" 2>&1 &
+    echo $! > "$(pidfile ins)"
+}
+
+# ---------------------------------------------------------------- 启动: 底盘 CAN
+start_can() {
+    if is_running can; then
+        log "can 已在运行 (PID $(cat "$(pidfile can)")), 跳过"
+        return 0
+    fi
+    if ! ip link show can0 >/dev/null 2>&1; then
+        die "SocketCAN 接口 can0 不存在, 请先配置(参考 README 常见问题)"
+    fi
+    if ! ip -br link show can0 2>/dev/null | grep -qw UP; then
+        log "WARN: can0 未 UP, 尝试拉起(500kbit/s)..."
+        sudo ip link set can0 up type can bitrate 500000 || die "can0 拉起失败"
+    fi
+    log "启动底盘 CAN 驱动: can0 模式=$CAN_MODE (日志 sensor_logs/can.log)"
+    log "安全提醒: 实车调试请确保安全员在位, 制动踏板/静止切档为永久接管"
+    setsid nohup ros2 launch can_board_driver can_board_driver.launch.py \
+        control_mode:="$CAN_MODE" \
+        >"$LOG_DIR/can.log" 2>&1 &
+    echo $! > "$(pidfile can)"
+}
+
+start_component() {
+    case "$1" in
+        camera) start_camera ;;
+        lidar)  start_lidar ;;
+        ins)    start_ins ;;
+        can)    start_can ;;
+        *)      die "未知组件: $1 (可选: $ALL_COMPONENTS)" ;;
+    esac
+}
+
+# ---------------------------------------------------------------- 停止
+stop_component() {
+    local name="$1" pid i
+    if is_running "$name"; then
+        pid="$(cat "$(pidfile "$name")")"
+        log "停止 $name (PID $pid) ..."
+        # 启动时经 setsid, PID 即进程组长: 负号 PID 可整组杀掉所有子进程
+        kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+        for i in $(seq 1 10); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.5
+        done
+        kill -KILL -- -"$pid" 2>/dev/null
+        kill -KILL "$pid" 2>/dev/null
+    fi
+    # 兜底清理(覆盖 pid 文件丢失/子进程未被级联杀掉的情况)
+    case "$name" in
+        camera) pkill -f "demo/ros2_demo" 2>/dev/null
+                pkill -f "tztek_camera.sh ros2" 2>/dev/null ;;
+        lidar)  pkill -f "ros2 launch nebula_vanjee" 2>/dev/null
+                pkill -f "vanjee_ros_wrapper" 2>/dev/null ;;
+        ins)    pkill -f "ros2 launch eqm5_ins570d" 2>/dev/null
+                pkill -f "ins570d_node" 2>/dev/null ;;
+        can)    pkill -f "ros2 launch can_board_driver" 2>/dev/null
+                pkill -f "can_board_driver_node" 2>/dev/null ;;
+    esac
+    rm -f "$(pidfile "$name")"
+    log "$name 已停止"
+}
+
+show_status() {
+    local name rc
+    printf "%-8s %-10s %s\n" "组件" "状态" "PID"
+    for name in $ALL_COMPONENTS; do
+        if is_running "$name"; then
+            printf "%-8s %-10s %s\n" "$name" "运行中" "$(cat "$(pidfile "$name")")"
+        else
+            printf "%-8s %-10s %s\n" "$name" "未运行" "-"
+        fi
+    done
+    if ls "$LOG_DIR"/*.log >/dev/null 2>&1; then
+        echo "日志目录: $LOG_DIR"
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------- 参数解析
+ACTION="start"
+COMPONENTS=""
+for arg in "$@"; do
+    case "$arg" in
+        start)                 ACTION="start" ;;
+        stop)                  ACTION="stop" ;;
+        status)                ACTION="status" ;;
+        all)                   COMPONENTS="$ALL_COMPONENTS" ;;
+        camera|lidar|ins|can)  COMPONENTS="$COMPONENTS $arg" ;;
+        -h|--help)
+            sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *) die "未知参数: $arg (组件: $ALL_COMPONENTS; 动作: start/stop/status)" ;;
+    esac
+done
+[ -z "$COMPONENTS" ] && COMPONENTS="$ALL_COMPONENTS"
+
+case "$ACTION" in
+    status)
+        show_status
+        ;;
+    stop)
+        for c in $COMPONENTS; do stop_component "$c"; done
+        ;;
+    start)
+        # 雷达/INS/底盘需要 ROS 环境, 先统一 source(相机不依赖)
+        source_ros
+        for c in $COMPONENTS; do start_component "$c"; done
+        sleep 1
+        log "启动命令已下发, 当前状态:"
+        show_status
+        log "数据验证: ros2 topic hz /sensing/lidar/front/pointcloud_raw_ex"
+        log "          ros2 topic hz /sensing/imu/imu_data"
+        log "          ros2 topic list | grep compressed"
+        log "          ros2 topic hz /actuator"
+        ;;
+esac

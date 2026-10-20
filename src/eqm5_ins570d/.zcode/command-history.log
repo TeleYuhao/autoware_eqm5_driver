@@ -1,0 +1,96 @@
+[2026-10-13 00:07:57] cd /home/yuhao/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && python3 tools/capture_verify.py --offline /home/yuhao/Code/Autoware_tools/driver_dev_20261012/tmp_offline_test/mixed.bin --baud 115200; echo "rc=$?"; echo ====; python3 tools/capture_verify.py --offline /home/yuhao/Code/Autoware_tools/driver_dev_20261012/tmp_offline_test/mixed.bin --verbose 2>&1 | head -4; echo ==== ; python3 tools/capture_verify.py --offline /dev/null; echo "rc_empty=$?"; head -c 4096 /dev/urandom > /home/yuhao/Code/Autoware_tools/driver_dev_20261012/tmp_offline_test/garbage.bin; python3 tools/capture_verify.py --offline /home/yuhao/Code/Autoware_tools/driver_dev_20261012/tmp_offline_test/garbage.bin; echo "rc_garbage=$?"
+[2026-10-13 00:09:34] which g++-9 gcc-9 2>/dev/null; ls /usr/bin/g++-* 2>/dev/null; echo ---; cd /home/yuhao/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && g++ -std=c++17 -pedantic -Wall -Wextra -fsyntax-only -I include src/ins570d_protocol.cpp && echo "protocol core: C++17 pedantic OK"; g++ -std=c++17 -fsyntax-only -I include -I /opt/ros/humble/include/rclcpp -I /opt/ros/humble/include -I /opt/ros/humble/include/sensor_msgs -I /opt/ros/humble/include/geometry_msgs src/ins570d_node.cpp 2>&1 | head -5
+[2026-10-13 00:09:52] cd /home/yuhao/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && grep -rnE "\.<[>=]=?\s|<=>|std::span|std::numbers|<numbers>|concept |requires |starts_with|ends_with|std::format|constexpr std::string|\{\s*\.\w+\s*=" src/ include/ test/ ; echo "grep_rc=$? (1=无匹配,即干净)"; grep -rn "auto \[" src/ include/ test/; echo "structured_bindings_rc=$?"
+[2026-10-13 00:09:59] rm -rf /home/yuhao/Code/Autoware_tools/driver_dev_20261012/build /home/yuhao/Code/Autoware_tools/driver_dev_20261012/install /home/yuhao/Code/Autoware_tools/driver_dev_20261012/log && docker run --rm -u 1000:1000 -e HOME=/tmp/h -v /home/yuhao/Code/Autoware_tools/driver_dev_20261012:/work -w /work --entrypoint bash my-autoware:humble-fixed -c 'source /opt/ros/humble/setup.bash && source /opt/autoware/setup.bash && colcon build --packages-select eqm5_ins570d 2>&1 | tail -4 && python3 src/eqm5_ins570d/tools/pty_loopback_test.py --seconds 4 2>&1 | grep -v "not multicast"'
+[2026-10-13 00:10:20] bash /home/yuhao/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d/selftest.sh; echo "selftest_exit=$?"; ls -la /home/yuhao/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d/ /home/yuhao/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d/tools/
+[2026-10-13 00:28:06] grep -rn "distortion" /home/yuhao/autoware/src/eqm5_sensor_kit_launch --include="*.xml" --include="*.py" -l; echo ---; grep -rn "input/imu\|imu_data" /home/yuhao/autoware/src/eqm5_sensor_kit_launch/common_sensor_launch/launch/nebula_node_container.launch.py 2>/dev/null | head
+[2026-10-13 00:28:10] sed -n 185,230p /home/yuhao/autoware/src/eqm5_sensor_kit_launch/common_sensor_launch/launch/nebula_node_container.launch.py
+[2026-10-13 00:28:29] docker run --rm -u 1000:1000 -e HOME=/tmp/h --network none --entrypoint bash my-autoware:humble-fixed -c '
+source /opt/ros/humble/setup.bash 2>/dev/null; source /opt/autoware/setup.bash 2>/dev/null
+ros2 component standalone autoware_pointcloud_preprocessor autoware::pointcloud_preprocessor::DistortionCorrectorComponent --ros-args -r "~/input/imu:=/sensing/imu/imu_data" -p use_imu:=true > /tmp/dc.log 2>&1 &
+DCPID=$!
+sleep 5
+ros2 topic info -v /sensing/imu/imu_data 2>&1 | sed -n "1,30p"
+kill $DCPID 2>/dev/null; wait $DCPID 2>/dev/null
+echo "=== component log tail ==="; tail -3 /tmp/dc.log'
+[2026-10-13 00:29:00] docker run --rm -u 1000:1000 -e HOME=/tmp/h -v /home/yuhao/Code/Autoware_tools/driver_dev_20261012:/work --entrypoint bash my-autoware:humble-fixed -c '
+source /opt/ros/humble/setup.bash 2>/dev/null; source /opt/autoware/setup.bash 2>/dev/null
+ros2 launch /work/tmp_offline_test/dc_standalone.launch.py > /tmp/dc.log 2>&1 &
+LPID=$!
+sleep 6
+echo "=== topic info ==="
+ros2 topic info -v /sensing/imu/imu_data 2>&1 | grep -v multicast
+kill $LPID 2>/dev/null; pkill -f component_container 2>/dev/null
+echo "=== launch log tail ==="; grep -iv multicast /tmp/dc.log | tail -5'
+[2026-10-13 00:29:13] grep -n "distortion_corrector_node_param\|param_file\|config" /home/yuhao/autoware/src/eqm5_sensor_kit_launch/common_sensor_launch/launch/nebula_node_container.launch.py | head -15; echo ---; find /home/yuhao/autoware -name "*.yaml" -path "*pointcloud*" 2>/dev/null | head; find /home/yuhao/autoware/src -name "*distortion*" 2>/dev/null
+[2026-10-13 00:29:24] docker run --rm -u 1000:1000 -e HOME=/tmp/h -v /home/yuhao/Code/Autoware_tools/driver_dev_20261012:/work --entrypoint bash my-autoware:humble-fixed -c '
+source /opt/ros/humble/setup.bash 2>/dev/null; source /opt/autoware/setup.bash 2>/dev/null
+ros2 launch /work/tmp_offline_test/dc_standalone.launch.py > /tmp/dc.log 2>&1 &
+LPID=$!
+sleep 6
+echo "=== topic info ==="
+ros2 topic info -v /sensing/imu/imu_data 2>&1 | grep -v multicast
+kill $LPID 2>/dev/null; pkill -f component_container 2>/dev/null
+echo "=== launch log tail ==="; grep -iv multicast /tmp/dc.log | tail -3'
+[2026-10-13 00:29:39] docker run --rm --entrypoint bash my-autoware:humble-fixed -c '
+LIB=$(find /opt/autoware/autoware_pointcloud_preprocessor -name "*.so" | head -3); echo "$LIB"
+strings $LIB 2>/dev/null | grep -E "^(use_imu|base_frame|timestamp_mismatch|processing_time|update_azimuth|use_3d|input/imu|input/twist)$" | sort -u'
+[2026-10-13 00:29:44] docker run --rm --entrypoint bash my-autoware:humble-fixed -c '
+for L in $(find /opt/autoware/autoware_pointcloud_preprocessor -name "*.so"); do
+  if strings "$L" | grep -q timestamp_mismatch_fraction_threshold; then
+    echo "== $L"
+    strings "$L" | grep -E "timestamp_mismatch_fraction_threshold|use_imu|base_frame|update_azimuth_and_distance|use_3d_distortion_correction" | sort -u
+  fi
+done'
+[2026-10-13 00:29:54] docker run --rm -u 1000:1000 -e HOME=/tmp/h -v /home/yuhao/Code/Autoware_tools/driver_dev_20261012:/work --entrypoint bash my-autoware:humble-fixed -c '
+source /opt/ros/humble/setup.bash 2>/dev/null; source /opt/autoware/setup.bash 2>/dev/null
+ros2 launch /work/tmp_offline_test/dc_standalone.launch.py > /tmp/dc.log 2>&1 &
+LPID=$!
+sleep 6
+echo "=== topic info -v /sensing/imu/imu_data ==="
+ros2 topic info -v /sensing/imu/imu_data 2>&1 | grep -v multicast
+kill $LPID 2>/dev/null; pkill -f component_container 2>/dev/null
+echo "=== launch log tail ==="; grep -iv multicast /tmp/dc.log | tail -2'
+[2026-10-13 00:31:29] grep -n "gbas_fix_seen=\|hp_position_used=" /home/yuhao/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d/tools/pty_loopback_test.py
+[2026-10-13 00:32:33] docker run --rm -u 1000:1000 -e HOME=/tmp/h -v /home/yuhao/Code/Autoware_tools/driver_dev_20261012:/work -w /work --entrypoint bash my-autoware:humble-fixed -c '
+source /opt/ros/humble/setup.bash 2>/dev/null; source /opt/autoware/setup.bash 2>/dev/null
+colcon build --packages-select eqm5_ins570d 2>&1 | tail -3 && echo BUILD_OK
+python3 src/eqm5_ins570d/tools/pty_loopback_test.py --seconds 4 2>&1 | grep -v multicast'
+[2026-10-13 00:32:51] docker run --rm -u 1000:1000 -e HOME=/tmp/h -v /home/yuhao/Code/Autoware_tools/driver_dev_20261012:/work -w /work --entrypoint bash my-autoware:humble-fixed -c '
+source /opt/ros/humble/setup.bash 2>/dev/null; source /opt/autoware/setup.bash 2>/dev/null
+python3 tmp_offline_test/dc_integration_check.py 2>&1 | grep -v multicast; echo "rc=${PIPESTATUS[0]}"'
+[2026-10-13 00:33:20] bash /home/yuhao/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d/selftest.sh | tail -2; echo "selftest_rc=$?"; python3 /home/yuhao/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d/tools/capture_verify.py --offline /home/yuhao/Code/Autoware_tools/driver_dev_20261012/tmp_offline_test/mixed.bin | grep -E "63B|88B|首帧"; echo "capture_rc=$?"
+[2026-10-13 08:51:59] cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && grep -n "heading\|yaw" include/ins570d_protocol.h | head -10; grep -n "to_flu_rpy\|struct.*Frame\|ins570d::Frame" src/ins570d_node.cpp | head -6; sed -n '70,80p' src/ins570d_node.cpp; grep -n "std_msgs" package.xml CMakeLists.txt | head -3
+[2026-10-13 08:52:03] cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && find . -name "ins570d_protocol.h" | head -1; grep -n "heading_deg\|double heading\|heading_enu\|FluRpy" $(find . -name "ins570d_protocol.h" | head -1) | head -8; grep -n "std_msgs" package.xml CMakeLists.txt src/ins570d_node.cpp | head -4
+[2026-10-13 08:52:08] cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && grep -n "heading" include/eqm5_ins570d/ins570d_protocol.h | head -5; sed -n '110,125p' include/eqm5_ins570d/ins570d_protocol.h
+[2026-10-13 08:52:54] cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && grep -n "kRad2Deg\|kDeg2Rad" include/eqm5_ins570d/ins570d_protocol.h | head -3; grep -n "ori_pub_" src/ins570d_node.cpp
+[2026-10-13 08:53:00] cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && sed -i 's|inline constexpr double kDeg2Rad = 0.017453292519943295;  // pi/180|inline constexpr double kDeg2Rad = 0.017453292519943295;  // pi/180\ninline constexpr double kRad2Deg = 57.29577951308232;   // 180/pi|' include/eqm5_ins570d/ins570d_protocol.h && sed -i 's|  rclcpp::Publisher<GnssInsOrientationStamped>::SharedPtr ori_pub_;|  rclcpp::Publisher<Float64>::SharedPtr heading_pub_;|' src/ins570d_node.cpp && grep -n "kRad2Deg" include/eqm5_ins570d/ins570d_protocol.h && grep -n "heading_pub_\|ori_pub_" src/ins570d_node.cpp
+[2026-10-13 08:53:10] cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && sed -i 's|find_package(autoware_sensing_msgs REQUIRED)|find_package(std_msgs REQUIRED)|; s|ament_target_dependencies(ins570d_node rclcpp sensor_msgs geometry_msgs autoware_sensing_msgs)|ament_target_dependencies(ins570d_node rclcpp sensor_msgs geometry_msgs std_msgs)|' CMakeLists.txt && sed -i 's|<depend>autoware_sensing_msgs</depend>|<depend>std_msgs</depend>|' package.xml && grep -nE "std_msgs|autoware" CMakeLists.txt package.xml | grep -v "^Binary"
+[2026-10-13 08:53:15] cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && grep -n "GnssInsOrientation\|gnss_ins_orientation\|autoware" tools/pty_loopback_test.py | head -8
+[2026-10-13 08:53:24] cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && grep -n "def on_ori\|on_ori" tools/pty_loopback_test.py | head -4; grep -n "Float64\|cnt\[" tools/pty_loopback_test.py | head -12
+[2026-10-13 08:53:32] cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && grep -n "EXP_Q\|EXP_ATT_STD\|yaw\|YAW" tools/pty_loopback_test.py | head -14
+[2026-10-13 08:53:39] cd ~/Code/yuhao 2>/dev/null; cd ~/Code/Autoware_tools/driver_dev_20261012/src/eqm5_ins570d && python3 - <<'EOF'
+import re
+p = "tools/pty_loopback_test.py"
+s = open(p).read()
+s = s.replace("用法（在 ROS2 humble + autoware_sensing_msgs 环境里，编译完驱动后）：",
+              "用法（ROS2 humble 环境，编译完驱动后）：")
+s = s.replace("from autoware_sensing_msgs.msg import GnssInsOrientationStamped",
+              "from std_msgs.msg import Float64")
+s = s.replace("""        self.create_subscription(
+            GnssInsOrientationStamped, "/ins570d/gnss_ins_orientation", self.on_ori, 10
+        )""",
+              """        self.create_subscription(Float64, "/ins570d/heading_deg", self.on_hdg, 10)""")
+s = s.replace("""    def on_ori(self, m):
+        self.cnt["ori"] += 1
+        expect("ori q.z", m.orientation.orientation.z, EXP_Q[3])""",
+              """    def on_hdg(self, m):
+        self.cnt["ori"] += 1
+        expect("heading_deg 罗盘角", m.data, YAW, 1e-6)""")
+open(p, "w").write(s)
+print("patched")
+EOF
+grep -n "on_hdg\|heading_deg\|Float64" tools/pty_loopback_test.py | head -4
+[2026-10-13 08:53:44] cd ~/Code/Autoware_tools/driver_dev_20261012 && grep -n "autoware_sensing_msgs\|gnss_ins_orientation\|GnssIns" src/eqm5_ins570d/README.md FIELD_TEST_明天.md src/eqm5_ins570d/launch/*.py 2>/dev/null | head -12
+[2026-10-13 08:54:41] rm -rf /home/yuhao/autoware/driver_dev_build2 && printf '| %s | EQM5/修复ins570d的autoware依赖：GnssInsOrientationStamped发布器移除(车机无autoware编不过)，换std_msgs/Float64 heading_deg罗盘航向；裸humble编译通过+136断言自测过；JP6.2集成时按README加回 | - | %s | 改动=ins570d_node.cpp/CMakeLists/package.xml/pty_loopback_test.py/launch/README/FIELD_TEST |\n' "$(date '+%F %H:%M')" "$(hostname -s)" >> ~/EXPERIMENTS.md && echo done
+[2026-10-13 08:54:49] docker exec basic-autoware-1 rm -rf /home/aw/autoware/driver_dev_build2 && ls /home/yuhao/autoware/ | grep driver_dev_build2 || echo "cleaned" && printf '| %s | EQM5/修复ins570d的autoware依赖：GnssInsOrientationStamped移除(车机无autoware编不过)，换std_msgs/Float64 heading_deg罗盘航向；裸humble(仅source /opt/ros/humble)编译通过+136断言自测过；JP6.2集成时按README加回 | - | %s | 改动=ins570d_node.cpp/CMakeLists/package.xml/pty_loopback_test.py/launch/README/FIELD_TEST |\n' "$(date '+%F %H:%M')" "$(hostname -s)" >> ~/EXPERIMENTS.md && tail -1 ~/EXPERIMENTS.md

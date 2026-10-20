@@ -1,0 +1,55 @@
+# Vanjee 760 前（EQM5）: 雷达 192.168.10.20 → 主机 :2001
+# Vehicle reference: 760 front = host 192.168.10.88:2001, sensor 192.168.10.20
+# (eqm5_sensor_kit_launch/config/lidar/vanjee_760_front.yaml, read-only)
+
+/**:
+  ros__parameters:
+    sensor_model: Vanjee760
+    launch_hw: true
+    frame_id: front_lidar
+
+    connection:
+      host_ip: 192.168.10.88
+      sensor_ip: 192.168.10.20
+      data_port: 2001
+      multicast_ip: "0.0.0.0"
+      # Port on the sensor receiving DIFOP command frames; only used with
+      # send_difop (vendor `lidar_msop_port`, default 3333 on factory units).
+      sensor_difop_port: 3333
+      send_difop: false
+      udp_socket_receive_buffer_size_bytes: 1000000
+
+    decoder:
+      min_range: 0.5
+      max_range: 260.0
+      # Dual = both echoes; First = first echo only (vendor publish_mode 0)
+      return_mode: Dual
+      # true: PointCloud2 stamps from the packet timestamp (clock source on
+      # the sensor, e.g. GPS/PTP-synced); false: host receive time
+      use_sensor_time: false
+      azimuth_min_deg: 0.0
+      azimuth_max_deg: 360.0
+
+    diagnostics:
+      pointcloud_publish_rate:
+        frequency_ok:
+          min_hz: 9.0
+          max_hz: 11.0
+        frequency_warn:
+          min_hz: 8.0
+          max_hz: 12.0
+        num_frame_transition: 1
+      packet_liveness:
+        timeout_ms: 1000
+
+    # Optional output topics. Autoware 1.8.0 consumes only vanjee_points
+    # (remapped to pointcloud_raw_ex); the AW legacy layouts stay disabled so
+    # they do not appear in the graph. pointcloud_raw is kept for the
+    # four-lidar self-test / vendor comparison; packets for replay + probe
+    # (internally subscription-gated, so idle cost is zero).
+    publish:
+      aw_points: false
+      aw_points_ex: false
+      pointcloud_raw: true
+      packets: true
+      debug: false

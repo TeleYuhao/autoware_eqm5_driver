@@ -1,0 +1,186 @@
+// Copyright 2026 yuhao
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Vanjee (Wanji) 750 / 760 common types.
+// Protocol ground truth: vendor SDKs under driver/vanjee_lidar_750_sdk and
+// driver/vanjee_lidar_760_sdk (read-only reference), see
+// nebula_ws/docs/vanjee/VENDOR_DRIVER_ANALYSIS.md for the full mapping.
+
+#ifndef VANJEE_COMMON__VANJEE_COMMON_HPP_
+#define VANJEE_COMMON__VANJEE_COMMON_HPP_
+
+#include <nebula_core_common/nebula_common.hpp>
+#include <nebula_core_common/nebula_status.hpp>
+#include <nebula_core_common/util/expected.hpp>
+
+#include <cstdint>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace nebula::drivers
+{
+
+/// Raw MSOP preamble bytes of the Vanjee "general protocol" family.
+inline constexpr uint8_t VANJEE_MSOP_MAGIC[2] = {0xFF, 0xCC};
+/// Legacy 750A distance-mode preamble.
+inline constexpr uint8_t VANJEE_MSOP_MAGIC_750A_DISTANCE[2] = {0xFF, 0xDD};
+/// DIFOP (command) frame preamble / tail.
+inline constexpr uint8_t VANJEE_DIFOP_MAGIC[2] = {0xFF, 0xAA};
+inline constexpr uint8_t VANJEE_FRAME_TAIL[2] = {0xEE, 0xEE};
+
+/// Fixed size of the "general protocol" V1.x point cloud packet header.
+inline constexpr size_t VANJEE_MSOP_HEADER_SIZE = 66;
+/// Maximum number of data units in one 750 data block (fixed-size region).
+inline constexpr uint16_t VANJEE_750_MAX_UNITS_PER_BLOCK = 150;
+/// Number of channels (lines) of the 760 in one data block.
+inline constexpr uint16_t VANJEE_760_CHANNELS_PER_BLOCK = 192;
+/// Margin (rows/cols) baked into the 750 CSV angle tables:
+/// table[r + 20][c + 20] is the active (r, c) entry.
+inline constexpr int VANJEE_750_TABLE_MARGIN = 20;
+
+/// @brief Sensor configuration for Vanjee 750 / 760
+struct VanjeeSensorConfiguration : public LidarConfigurationBase
+{
+  /// Multicast group to join ("" or "0.0.0.0" disables multicast).
+  std::string multicast_ip{};
+  /// UDP receive buffer size in bytes (SO_RCVBUF).
+  uint32_t udp_socket_receive_buffer_size_bytes{1'000'000};
+  /// Azimuth window filter [deg], defaults to the full circle (no filtering).
+  double azimuth_min_deg{0.0};
+  double azimuth_max_deg{360.0};
+
+  /// Port on the sensor that accepts DIFOP command frames (vendor
+  /// `lidar_msop_port`; used only when send_difop is true).
+  uint16_t sensor_difop_port{3333};
+  /// Periodically send the vendor "set protocol version" DIFOP frame to the
+  /// sensor (vendor SDK does this every second; only needed for sensors that
+  /// must be held on the 0x01xx general protocol). Default off: sensors
+  /// already configured by the vendor SDK keep their protocol setting.
+  bool send_difop{false};
+};
+
+/// @brief Angle calibration tables for the Vanjee 750 (solid-state family).
+/// @details The vendor CSVs (`Vanjee_750X_{VA,HA}.csv`) are 2-D tables in
+/// degrees, row-major: table[line + margin][column + margin] holds the active
+/// entry. Shipped tables: 750A 112x192, 750B 150x360, 750E 190x340, i.e.
+/// (active + 40) in each dimension.
+/// Sources: driver/vanjee_lidar_750_sdk/src/vanjee_driver/src/vanjee_driver/
+/// driver/decoder/wlr750/decoder/decoder_vanjee_750.hpp (loadFromFile,
+/// updateAngleAndTimestampInfoCallback).
+struct VanjeeCalibrationConfiguration : public CalibrationConfigurationBase
+{
+  /// Horizontal angle (azimuth) table [deg], includes margin.
+  std::vector<std::vector<float>> azimuth_deg{};
+  /// Vertical angle (elevation) table [deg], includes margin.
+  std::vector<std::vector<float>> elevation_deg{};
+
+  size_t rows() const
+  {
+    return azimuth_deg.size();
+  }
+  size_t cols() const
+  {
+    return azimuth_deg.empty() ? 0 : azimuth_deg.front().size();
+  }
+
+  /// @brief Load HA/VA tables from the two vendor CSV files.
+  /// @param horizontal_angle_file HA csv path (azimuth)
+  /// @param vertical_angle_file VA csv path (elevation)
+  /// @return The parsed calibration or an error message.
+  static util::expected<VanjeeCalibrationConfiguration, std::string> from_files(
+    const std::string & horizontal_angle_file, const std::string & vertical_angle_file)
+  {
+    VanjeeCalibrationConfiguration calibration;
+    calibration.calibration_file = horizontal_angle_file + "," + vertical_angle_file;
+
+    if (
+      const auto azimuth_or_error = parse_csv(horizontal_angle_file);
+      !azimuth_or_error.has_value()) {
+      return azimuth_or_error.error();
+    } else {
+      calibration.azimuth_deg = std::move(azimuth_or_error.value());
+    }
+
+    if (
+      const auto elevation_or_error = parse_csv(vertical_angle_file);
+      !elevation_or_error.has_value()) {
+      return elevation_or_error.error();
+    } else {
+      calibration.elevation_deg = std::move(elevation_or_error.value());
+    }
+
+    if (
+      calibration.azimuth_deg.size() != calibration.elevation_deg.size() ||
+      calibration.cols() != calibration.elevation_deg.front().size()) {
+      return "HA/VA table dimensions differ: HA " +
+             std::to_string(calibration.azimuth_deg.size()) + "x" +
+             std::to_string(calibration.cols()) + " vs VA " +
+             std::to_string(calibration.elevation_deg.size()) + "x" +
+             std::to_string(calibration.elevation_deg.front().size());
+    }
+
+    return calibration;
+  }
+
+private:
+  /// Plain CSV parser matching the vendor `loadFromFile`: comma separated
+  /// doubles, one table row per line, trailing empty fields tolerated.
+  static util::expected<std::vector<std::vector<float>>, std::string> parse_csv(
+    const std::string & path)
+  {
+    std::ifstream file(path);
+    if (!file.is_open()) {
+      return "cannot open calibration file: " + path;
+    }
+
+    std::vector<std::vector<float>> table;
+    std::string line;
+    size_t line_no = 0;
+    while (std::getline(file, line)) {
+      ++line_no;
+      if (line.empty()) continue;
+
+      std::vector<float> row;
+      row.reserve(400);
+      std::stringstream line_stream(line);
+      std::string cell;
+      while (std::getline(line_stream, cell, ',')) {
+        if (cell.empty()) continue;  // tolerate the trailing comma
+        try {
+          row.push_back(std::stof(cell));
+        } catch (const std::exception &) {
+          return "invalid value '" + cell + "' at " + path + ":" + std::to_string(line_no);
+        }
+      }
+      if (row.empty()) continue;
+      if (!table.empty() && row.size() != table.front().size()) {
+        return "ragged row at " + path + ":" + std::to_string(line_no) + " (" +
+               std::to_string(row.size()) + " values, expected " +
+               std::to_string(table.front().size()) + ")";
+      }
+      table.push_back(std::move(row));
+    }
+
+    if (table.empty()) {
+      return "empty calibration file: " + path;
+    }
+    return table;
+  }
+};
+
+}  // namespace nebula::drivers
+
+#endif  // VANJEE_COMMON__VANJEE_COMMON_HPP_

@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>nebula_vanjee</name>
+  <version>0.1.0</version>
+  <description>Nebula ROS 2 driver for the Vanjee (Wanji) 750 / 760 LiDARs</description>
+  <maintainer email="yuhao@example.com">yuhao</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>autoware_cmake</buildtool_depend>
+
+  <depend>diagnostic_msgs</depend>
+  <depend>diagnostic_updater</depend>
+  <depend>nebula_core_common</depend>
+  <depend>nebula_core_ros</depend>
+  <depend>nebula_msgs</depend>
+  <depend>vanjee_common</depend>
+  <depend>vanjee_decoders</depend>
+  <depend>vanjee_hw_interfaces</depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_components</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
