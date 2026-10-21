@@ -18,3 +18,6 @@ src/eqm5_ins570d/build_selftest/
 # Python
 __pycache__/
 *.pyc
+
+# ZCode 会话运行时目录
+.zcode/

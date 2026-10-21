@@ -1,0 +1,75 @@
+# AGENTS.md — EQM5 车端传感器驱动
+
+红旗 EQM5 自动驾驶改装车的传感器驱动集合，**ROS 2 Humble**，目标平台为车机
+NVIDIA Jetson（aarch64，JetPack 6 / R36）。所有数据按 Autoware 规范发布
+（`/sensing/...`），对接 Autoware 感知/定位链路。
+代码注释、文档、提交信息均为中文，请保持。
+
+## 目录与包布局
+
+| 路径 | 内容 | 性质 |
+|---|---|---|
+| `src/nebula_vanjee/` | 4×Vanjee 雷达（760 前/后、750 左/右），以太网 UDP，总 launch `vanjee_eqm5_all.launch.xml`，每台参数在 `nebula_vanjee/config/*.param.yaml` | colcon 多包（nebula_vanjee + vanjee_common/decoders/hw_interfaces） |
+| `src/eqm5_ins570d/` | INS570D 组合导航，串口 `/dev/ttysWK1`，BDDB0B 私有二进制协议 | colcon 包；协议核心纯 C++17 无 ROS |
+| `src/can_board_driver/` | 线控底盘 CAN（SocketCAN `can0`），0x3Ax 反馈解析 + 0x30x 控制编码 | colcon 包；报文类在 `chassis_driver/command_<hexid>.{h,cpp}`（每报文一文件） |
+| `src/common_msgs_humble/` | 自定义消息（Controllon/Controllat/Actuator 等） | 消息包，新增 msg 放这里 |
+| `camera_drive/` | 7 路 GMSL 相机（TZTEK 厂家 SDK） | **非 ROS/colcon 包**，SDK 预编译；入口 `tztek_camera.sh` |
+| `src/nebula_core/`、`src/diagnostic_updater/`、`src/autoware_cmake/` | nebula 框架核心 / 诊断库 / 构建基建 | 上游依赖，一般不改动 |
+| `start_all_sensors.sh` | 一键启停全部传感器（组件：camera lidar ins can），日志在 `sensor_logs/` | — |
+
+## 编译与测试
+
+```bash
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install      # 在仓库根执行
+source install/setup.bash
+```
+
+- 改协议代码后必跑无 ROS 协议自检（仅依赖 g++）：
+  - `bash src/can_board_driver/selftest.sh` — 0x301 编码 + 0x303 保留位守卫
+  - `bash src/eqm5_ins570d/selftest.sh` — INS 解析 136 项断言，退出码即结果
+- INS 无硬件全链路验证：`python3 src/eqm5_ins570d/tools/pty_loopback_test.py`（PTY 虚拟串口）
+- 只有 nebula_vanjee 接了 colcon test（ament gtest），其余包以上述 selftest 脚本为测试手段
+- 相机重编仅限 aarch64 车机：`cd camera_drive/demo && ./build.sh 4` → 产出 `demo/ros2_demo`
+
+## 架构边界
+
+- `eqm5_ins570d` 的 `ins570d_protocol.{h,cpp}` 必须保持**无 ROS、无第三方依赖**
+  （纯 C++17），ROS 壳 `ins570d_node.cpp` 只做 termios 串口 IO 与消息填充 ——
+  这是 selftest.sh 能脱离 colcon 独立运行的前提
+- CAN 报文编解码一律走 `chassis_driver/command_<hexid>.{h,cpp}` 的
+  `UpdateData/Reset` 模式，节点层不直接拼字节
+- 自定义话题类型统一用 `common_msgs_humble`，不要在驱动包内另建 msg
+
+## ⚠️ 安全（实车相关）
+
+`can_board_driver` 以 10ms 周期向 VCU 发真实控制帧：0x301（油门/制动/档位/EPB）、
+0x302（转向）、0x303（灯/雨刮）。实车调试必须有安全员随时接管；指令看门狗
+500ms（`CMD_FRESH_MS`）超时即释放执行器（No_Request）；BCM1 MainSwitch==1
+才进入自动模式。改这块代码时对字节布局的任何改动都要先过 selftest。
+
+## 已知坑
+
+- **INS 波特率两档并存**：预期 63B 帧@150Hz@115200，但既有参考链路按 230400
+  部署；两档都做成了 launch 参数，以 `tools/capture_verify.py` 抓包实测为准
+- 相机话题名视构建版本而定：当前为 Autoware 风格
+  `/sensing/camera/camera_0N/image/compressed`，旧固件为 `/cam<N>/compressed`，
+  以 `ros2 topic list` 实际输出为准
+- `tztek_camera.sh` 内部用 sudo（拷解码库到 `/usr/lib`、设备节点授权），
+  后台启动前先 `sudo -v` 缓存凭据
+- `camera_drive/demo` 的 frame_id 修复、camera_info 补齐等定制记录在
+  `camera_drive/camera_drive_ros2_修改说明.md`
+- 硬件接口约定：雷达网段 192.168.10.0/24（主机 `eno1`=192.168.10.88，UDP 端口
+  2001/3001/4001/5001）；INS 串口 `/dev/ttysWK1`；底盘 `can0`@500 kbit/s；
+  相机 `/dev/video*`
+- `src/eqm5_ins570d/README.md` 引用的 `asensing_ros_driver/` 协议表在本仓库
+  **之外**；仓库内协议权威以 `ins570d_protocol.h` 的注释为准
+- 在 `set -u` 的脚本里 source ROS setup.bash 前需临时 `set +u`（见
+  start_all_sensors.sh 的 source_ros）
+- `build/ install/ log/ sensor_logs/` 均为产物且已 gitignore，不要提交
+
+## 必读文档
+
+- 根 `README.md` — 硬件配置表、全部话题/频率速查、常见问题排查
+- `src/eqm5_ins570d/README.md` — BDDB0B 协议字段表、63/88B 帧判定差异说明
+- `camera_drive/camera_drive_ros2_修改说明.md` — 相机话题名/frame_id/camera_info 定制与遗留问题
