@@ -1,0 +1,18 @@
+# EQM5 前向 ARS408 参数（PDF 硬件表：前保险杠，毫米波 id:1）
+#
+# interface 两种写法（与 eqm5_ultrasonic 同一套传输层）：
+#   can1        SocketCAN（PDF：所有毫米波经 can1 口通信）—— 默认
+#   udp://4001  CANET UDP 桥（2023 版万集驱动的接法：canet 192.168.1.178 → 主机 4001）
+#               以 find_uss.sh / candump 实测为准
+# id_base：0x600（默认）或 0x610（同总线第二颗 ARS408；原厂三雷达即按 0x60x/0x61x 分址）
+#
+# ⚠ 实车确认项：
+#   - 波特率未文档化（默认按 500k；CANET 模式波特率由网关侧决定，主机无需配置）
+#   - 原厂驱动不发 0x200 雷达配置帧（ARS408 默认输出目标列表）。若上车收不到
+#     0x60A-0x60E，可能是雷达被配置为只输出 cluster —— 需向万集/大陆要配置方法
+
+/**:
+  ros__parameters:
+    interface: can1
+    id_base: 1536  # 0x600
+    frame_id: radar_front_link

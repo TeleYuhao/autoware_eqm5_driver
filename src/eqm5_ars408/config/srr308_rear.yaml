@@ -1,0 +1,19 @@
+# EQM5 后向 SRR308 参数（外参 radar_rear_link：位置(-1.180,-0.099,0.260)，
+# yaw -175.5° 后视——朝向由 sensor_kit TF 承担，驱动直发雷达自身系目标，勿在驱动翻转）
+#
+# 协议与前向 ARS408 同一套目标列表（GSML radar_ros 一套解码通吃 ARS408/SRR308；
+# 万集 radarparser.cpp 前向/后向分支位表达式逐字相同），解码器零改动。
+#
+# interface 写法同前向（can1 / udp://端口）。PDF：所有毫米波经 can1 口通信。
+# id_base 按大陆编址取 sensor id 1 → 0x610（与前向 0x600 同总线时分址；
+# 若实测前后雷达各走一条总线，后向改回 0x600 即可）。
+#
+# ⚠ 实车确认项：
+#   - 后 308 实际所在 CAN 口（can1？）与传感器 ID 设置（决定 id_base）
+#   - 若收不到 0x6xA-0x6xE：同前向，可能需发 0x200 配置帧切 object 模式
+
+/**:
+  ros__parameters:
+    interface: can1
+    id_base: 1552  # 0x610
+    frame_id: radar_rear_link
