@@ -73,3 +73,17 @@ source install/setup.bash
 - 根 `README.md` — 硬件配置表、全部话题/频率速查、常见问题排查
 - `src/eqm5_ins570d/README.md` — BDDB0B 协议字段表、63/88B 帧判定差异说明
 - `camera_drive/camera_drive_ros2_修改说明.md` — 相机话题名/frame_id/camera_info 定制与遗留问题
+
+## Agent skills
+
+### Issue tracker
+
+Issue 用本地 markdown 跟踪：`.scratch/<feature>/` 目录，每 ticket 一个文件（不走 GitHub Issues）。见 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+五个默认角色标签（needs-triage / needs-info / ready-for-agent / ready-for-human / wontfix）。见 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+单上下文：根 `GLOSSARY.md` + `docs/adr/`（按需惰性创建）。见 `docs/agents/domain.md`。
