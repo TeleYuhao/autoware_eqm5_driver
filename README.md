@@ -33,7 +33,8 @@ official_driver/
 │   └── autoware_cmake/     # 构建基础设施
 ├── tools/
 │   └── ins570d_diag/       # INS570D 频率诊断（双波特率抓包 + 5 类根因自动判定）
-├── start_all_sensors.sh    # 一键启动全部传感器
+├── start_all_sensors.sh           # 一键后台启动（SSH/无桌面）
+├── start_all_sensors_terminals.sh # 一键分终端启动（桌面调试，每驱动一个窗口）
 └── install/ build/ log/    # colcon 产物（不应上传仓库）
 ```
 
@@ -69,11 +70,24 @@ bash src/eqm5_ins570d/selftest.sh        # INS 协议解析自测（136 项断�
 bash src/eqm5_ars408/selftest.sh         # ARS408 解码/CANET/消息换算自测
 ```
 
-## 一键启动（推荐）
+## 一键启动
+
+**方式一：单窗口多标签启动（车机桌面调试推荐）** —— 所有驱动在**同一个终端窗口**
+的 5 个标签页里（相机/激光雷达/毫米波/INS/底盘），点击标签或 `Alt+1..5` 切换；
+每个标签实时滚动输出、崩溃后显示退出码、相机 sudo 密码可交互输入；
+关闭整个窗口即全部停止：
 
 ```bash
-./start_all_sensors.sh                # 启动全部：相机 + 4 雷达 + INS + 底盘 CAN
-./start_all_sensors.sh camera lidar   # 只启动指定组件（camera lidar ins can）
+./start_all_sensors_terminals.sh               # 1 个窗口 + 5 个标签页
+./start_all_sensors_terminals.sh camera lidar  # 只开指定组件（camera lidar radar ins can）
+./start_all_sensors_terminals.sh stop          # 全部停止
+```
+
+**方式二：后台启动（SSH / 无桌面环境）** —— 日志写入 `sensor_logs/<组件名>.log`：
+
+```bash
+./start_all_sensors.sh                # 启动全部：相机 + 4 雷达 + 毫米波 + INS + 底盘 CAN
+./start_all_sensors.sh camera lidar   # 只启动指定组件（camera lidar radar ins can）
 ./start_all_sensors.sh status         # 查看运行状态
 ./start_all_sensors.sh stop           # 停止全部
 ./start_all_sensors.sh stop camera    # 停止指定组件
@@ -156,22 +170,24 @@ ros2 launch eqm5_ins570d ins570d.launch.py baudrate:=230400    # 备选波特率
 
 | 话题 | 类型 | 说明 |
 |---|---|---|
-| `/sensing/imu/imu_data` | `sensor_msgs/Imu` | ~150 Hz，FLU 轴系，RELIABLE QoS（对接畸变校正链） |
+| `/sensing/imu/imu_data` | `sensor_msgs/Imu` | **实测 ~100 Hz**（88B 帧@115200），FLU 轴系，RELIABLE QoS（对接畸变校正链） |
 | `/sensing/gnss/fix` | `sensor_msgs/NavSatFix` | 经纬度/海拔/定位状态（固定解用 1e-8 高精度档） |
 | `/sensing/gnss/heading_deg` | `std_msgs/Float64` | NED 罗盘航向，人工判读用 |
 | `/sensing/imu/twist` | `geometry_msgs/TwistStamped` | NED→ENU 速度 |
 
 ```bash
-ros2 topic hz /sensing/imu/imu_data        # 期望 ~150 Hz
+ros2 topic hz /sensing/imu/imu_data        # 期望 95~105 Hz（2026-10-22 实测 100.1 Hz）
 ros2 topic echo /sensing/gnss/fix --once   # 检查经纬度/定位状态
 ```
 
-> ⚠️ 波特率/帧率说明：本车预期 63B 帧@150Hz@115200，但既有参考链路按 230400 部署，
-> 两档均已做成参数，**以抓包实测为准**（详见 `src/eqm5_ins570d/README.md`）。
-> 上车一键诊断：`bash tools/ins570d_diag/run_diag.sh`（双波特率各抓 5 分钟，含
-> NMEA 混发/串口丢包检测），随后 `python3 tools/ins570d_diag/summarize.py <结果目录>`
-> 自动判根因（设备限频 / 线路饱和 / 波特率错位 / 串口丢字节 / 混发 NMEA 五选一）
-> 并给出最终配置，结果回填 `tools/ins570d_diag/REPORT.md`。
+> ⚠️ 波特率/帧率说明：**2026-10-22 实车实测：设备输出 88B 帧@100Hz@115200，
+> XOR 失败率 ~0.5%，带宽占用 77%，115200 配置正确，正常范围 95~105 Hz。**
+> 150Hz@88B 需 132 kbit/s，115200 波特率物理上不可达——如需 150Hz 须改设备
+> 输出配置并换 230400。历史抓包出现过 ~60Hz（设备侧输出频率变化，非驱动问题）。
+> 两档波特率均为 launch 参数；如需复检，一键诊断：
+> `bash tools/ins570d_diag/run_diag.sh`（双波特率各抓 5 分钟），随后
+> `python3 tools/ins570d_diag/summarize.py <结果目录>` 自动判根因，
+> 结果回填 `tools/ins570d_diag/REPORT.md`。
 
 ### 4. 线控底盘 CAN（can_board_driver）
 
@@ -209,7 +225,7 @@ CAN_IF=can1 bash src/eqm5_ars408/scripts/vehicle_test.sh    # 上车一键测试
 | `/sensing/radar/{front,rear}/radar_info` | `autoware_sensing_msgs/RadarInfo` | 启动发一次：可用类别、`absolute_dynamics=false`（相对动力学） |
 
 ```bash
-ros2 topic hz /sensing/radar/front/radar_objects   # 期望 ≈17 Hz（ARS408 目标周期）
+ros2 topic hz /sensing/radar/front/radar_objects   # 期望 ≈13.5 Hz（2026-10-22 实测 13.5/13.6 Hz）
 ```
 
 > ⚠️ 上车待确认（详见包内 README）：传输路径（`can1` 直连 / CANET UDP 桥 4001）
@@ -219,19 +235,37 @@ ros2 topic hz /sensing/radar/front/radar_objects   # 期望 ≈17 Hz（ARS408 �
 
 ## 数据话题速查
 
-| 话题 | 来源 | 频率 |
+| 话题 | 来源 | 频率（2026-10-22 全系统实测） |
 |---|---|---|
-| `/sensing/lidar/{front,rear,left,right}/pointcloud_raw_ex` | Vanjee 雷达 | ~10 Hz ×4 |
-| `/sensing/lidar/.../pointcloud_raw` | Vanjee 雷达（厂家格式） | ~10 Hz ×4 |
-| `/sensing/imu/imu_data` | INS570D | ~150 Hz |
-| `/sensing/gnss/fix` | INS570D | ~150 Hz |
-| `/sensing/gnss/heading_deg` | INS570D | ~150 Hz |
-| `/sensing/imu/twist` | INS570D | ~150 Hz |
-| `cam<N>/compressed`（或 Autoware 风格，视构建） | GMSL 相机 ×7 | ~30 Hz |
-| `/actuator` | 底盘 CAN 反馈 | 10 Hz |
-| `/sensing/radar/{front,rear}/radar_objects` | ARS408 毫米波（autoware RadarObjects） | ~17 Hz ×2 |
-| `/sensing/radar/{front,rear}/sensorradar` | ARS408 毫米波（原厂格式） | ~17 Hz ×2 |
+| `/sensing/lidar/{front,rear,left,right}/pointcloud_raw_ex` | Vanjee 雷达 | 10.0 Hz ×4（std ≤4ms） |
+| `/sensing/lidar/.../pointcloud_raw` | Vanjee 雷达（厂家格式） | 10.0 Hz ×4 |
+| `/sensing/imu/imu_data` | INS570D | 100.1 Hz（std 1.9ms） |
+| `/sensing/gnss/fix` | INS570D | 100.1 Hz |
+| `/sensing/gnss/heading_deg` | INS570D | ~100 Hz |
+| `/sensing/imu/twist` | INS570D | ~100 Hz |
+| `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7 | 限流值（脚本默认 10 Hz），不限流 ~30 Hz |
+| `/actuator` | 底盘 CAN 反馈 | 9.9 Hz |
+| `/sensing/radar/{front,rear}/radar_objects` | ARS408 毫米波（autoware RadarObjects） | 13.5 / 13.6 Hz ×2 |
+| `/sensing/radar/{front,rear}/sensorradar` | ARS408 毫米波（原厂格式） | 13.5 / 13.6 Hz ×2 |
 | `/controllon` `/controllat`（订阅） | 上位机 | — |
+
+## 录包
+
+```bash
+./rosbag_record.sh                    # 全部 28 个话题 → bags/eqm5_<时间戳>, Ctrl+C 停止
+./rosbag_record.sh /media/ssd/demo    # 指定输出目录
+./rosbag_record.sh auto 600           # 录 600 秒自动停止
+```
+
+- 覆盖：4× 激光雷达 `pointcloud_raw_ex`、IMU/GNSS 全部话题、底盘 `/actuator`、
+  毫米波 ×2（`sensorradar`+`radar_objects`+`radar_info`）、7× 相机压缩图 + 6× camera_info
+- 实测带宽 ~130 MB/s ≈ **0.5 TB/小时**（点云占 90%），mcap 存储、4GB 自动分片；
+  车机 NVMe（1.7T 空闲）约可连续录 3 小时
+- 回放 `ros2 bag play <目录>`；录完看 `Total lost` 比例（启动瞬间的 BEST_EFFORT
+  丢弃属正常，持续偏高则减少同时录制的话题）
+- 已知：`/sensing/gnss/heading_deg` 因 launch 未重映射实际发布在
+  `/ins570d/heading_deg`（待修）；录包脚本会自动补齐 msg 包路径
+  （`common_msgs_humble`/`radar_msgs_humble` 未被 setup.bash 链入 AMENT_PREFIX_PATH）
 
 ## 常见问题
 

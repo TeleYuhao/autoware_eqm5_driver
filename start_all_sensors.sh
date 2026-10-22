@@ -9,7 +9,7 @@
 #   ./start_all_sensors.sh stop            # 停止全部
 #   ./start_all_sensors.sh stop camera     # 停止指定组件
 #
-# 组件: camera(7路GMSL相机) lidar(4×Vanjee雷达) ins(INS570D组合导航) can(线控底盘)
+# 组件: camera(7路GMSL相机) lidar(4×Vanjee雷达) radar(前/后毫米波) ins(INS570D) can(线控底盘)
 #
 # 可用环境变量覆盖默认配置(均可不设):
 #   CAMERA_MASK=223        相机掩码, 223 = 全部7路(端口{0,1,2,3,4,6,7}, 5号槽空)
@@ -34,7 +34,7 @@ INS_BAUD="${INS_BAUD:-115200}"
 CAN_MODE="${CAN_MODE:-0}"
 LIDAR_ARGS="${LIDAR_ARGS:-}"
 
-ALL_COMPONENTS="camera lidar ins can"
+ALL_COMPONENTS="camera lidar radar ins can"
 ROS_HUMBLE_SETUP="/opt/ros/humble/setup.bash"
 WS_SETUP="$WS_DIR/install/setup.bash"
 
@@ -135,10 +135,23 @@ start_can() {
     echo $! > "$(pidfile can)"
 }
 
+# ---------------------------------------------------------------- 启动: 毫米波雷达
+start_radar() {
+    if is_running radar; then
+        log "radar 已在运行 (PID $(cat "$(pidfile radar)")), 跳过"
+        return 0
+    fi
+    log "启动毫米波雷达 ×2 (前 ARS408 0x600 + 后 0x610, can1) (日志 sensor_logs/radar.log)"
+    setsid nohup ros2 launch eqm5_ars408 ars408.launch.py \
+        >"$LOG_DIR/radar.log" 2>&1 &
+    echo $! > "$(pidfile radar)"
+}
+
 start_component() {
     case "$1" in
         camera) start_camera ;;
         lidar)  start_lidar ;;
+        radar)  start_radar ;;
         ins)    start_ins ;;
         can)    start_can ;;
         *)      die "未知组件: $1 (可选: $ALL_COMPONENTS)" ;;
@@ -166,6 +179,8 @@ stop_component() {
                 pkill -f "tztek_camera.sh ros2" 2>/dev/null ;;
         lidar)  pkill -f "ros2 launch nebula_vanjee" 2>/dev/null
                 pkill -f "vanjee_ros_wrapper" 2>/dev/null ;;
+        radar)  pkill -f "ros2 launch eqm5_ars408" 2>/dev/null
+                pkill -f "ars408_node" 2>/dev/null ;;
         ins)    pkill -f "ros2 launch eqm5_ins570d" 2>/dev/null
                 pkill -f "ins570d_node" 2>/dev/null ;;
         can)    pkill -f "ros2 launch can_board_driver" 2>/dev/null
@@ -200,7 +215,7 @@ for arg in "$@"; do
         stop)                  ACTION="stop" ;;
         status)                ACTION="status" ;;
         all)                   COMPONENTS="$ALL_COMPONENTS" ;;
-        camera|lidar|ins|can)  COMPONENTS="$COMPONENTS $arg" ;;
+        camera|lidar|radar|ins|can)  COMPONENTS="$COMPONENTS $arg" ;;
         -h|--help)
             sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
