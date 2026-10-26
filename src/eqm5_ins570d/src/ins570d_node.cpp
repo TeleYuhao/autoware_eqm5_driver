@@ -26,10 +26,14 @@
 // 消灭串口批读（VTIME=100ms）+处理延迟带来的抖动（主机时间实测 dt std 7.4ms、
 // max 165ms）；GPS 时间无效或时间倒退时回退 this->now() 并计数（链路统计可见），
 // use_gps_time 参数可关。详见 README「时间戳」一节。
+// 授时：sync_host_clock=true 时以 GPS 时间步进校主机钟（阈值
+// sync_step_threshold_ms），使雷达/相机等主机时基传感器与 GPS 时基合并；
+// 链路统计 gps_host_offset 常年可见两钟偏差。详见 docs/ins570d-授时与时基统一方案.md。
 
 #include <termios.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <ctime>
 
 #include <algorithm>
 #include <cerrno>
@@ -68,6 +72,9 @@ public:
     frame_id_ = declare_parameter<std::string>("frame_id", "base_link");
     publish_twist_ = declare_parameter<bool>("publish_twist", true);
     use_gps_time_ = declare_parameter<bool>("use_gps_time", true);
+    sync_host_clock_ = declare_parameter<bool>("sync_host_clock", false);
+    sync_step_threshold_ms_ =
+      static_cast<int>(declare_parameter<int64_t>("sync_step_threshold_ms", 200));
 
     // 注意：刻意不用 SensorDataQoS（BEST_EFFORT）。车端点云畸变校正组件
     // DistortionCorrectorComponent（remap ~/input/imu -> /sensing/imu/imu_data，
@@ -84,10 +91,12 @@ public:
 
     RCLCPP_INFO(
       get_logger(),
-      "INS570D driver: port=%s baud=%d frame_id=%s publish_twist=%d use_gps_time=%d gravity=%.7f "
+      "INS570D driver: port=%s baud=%d frame_id=%s publish_twist=%d use_gps_time=%d "
+      "sync_host_clock=%d sync_threshold=%dms gravity=%.7f "
       "(协议 63B/88B 均支持；两个波特率 115200/230400 均可配)",
       serial_port_.c_str(), baudrate_, frame_id_.c_str(), publish_twist_ ? 1 : 0,
-      use_gps_time_ ? 1 : 0, ins570d::kDefaultGravity);
+      use_gps_time_ ? 1 : 0, sync_host_clock_ ? 1 : 0, sync_step_threshold_ms_,
+      ins570d::kDefaultGravity);
   }
 
   // 主循环：打开串口 -> 读/解析/发布；出错关闭后指数退避重连（封顶 5s）。
@@ -208,10 +217,10 @@ private:
       if (window_s >= 5.0) {
         RCLCPP_INFO(
           get_logger(), "link: %.1f fps (63B=%zu 88B=%zu total=%zu) xor_fail=%zu buffered=%zu "
-                        "gps_stamp_fallback=%zu",
+                        "gps_stamp_fallback=%zu gps_host_offset=%+.1fms sync_steps=%zu",
           static_cast<double>(frames_since_log) / window_s, count_63_, count_88_,
           count_total_, parser_.xor_fail_count(), parser_.buffered_bytes(),
-          gps_stamp_fallbacks_);
+          gps_stamp_fallbacks_, gps_host_offset_ms_, sync_steps_);
         frames_since_log = 0;
         t_log_last = t_now;  // 复位窗口，fps 分母始终是本窗口时长
       }
@@ -226,6 +235,8 @@ private:
   {
     if (use_gps_time_ && f.gps_time_valid()) {
       const int64_t ns = ins570d::gps_week_tow_to_unix_nanos(f.gps_week, f.gps_tow_seconds());
+      gps_host_offset_ms_ = (ns - now().nanoseconds()) / 1e6;  // 主机钟 - GPS 钟偏差
+      maybe_sync_clock(ns);
       if (ns >= last_stamp_nanos_) {
         last_stamp_nanos_ = ns;
         return rclcpp::Time(ns, RCL_SYSTEM_TIME);
@@ -235,6 +246,38 @@ private:
       ++gps_stamp_fallbacks_;  // GPS 时间无效（未定位/冷启动）
     }
     return now();
+  }
+
+  // ---- 授时：sync_host_clock=true 时用 GPS 时间校主机钟 ----
+  // 步进策略（settimeofday 类一次性跳变，非 slew）：|偏差| 超过阈值才步进，
+  // 步进让全系统其余传感器（雷达/相机=主机时间）与 GPS 时基重新合并。
+  // 注意：步进瞬间系统时钟跳变，建议车端在 INS 先启、其他传感器未启时完成
+  // 首次步进（或步进后重启全部传感器）。需要 CAP_SYS_TIME（root）。
+  void maybe_sync_clock(int64_t gps_ns)
+  {
+    if (!sync_host_clock_) {
+      return;
+    }
+    const int64_t host_ns = now().nanoseconds();
+    const int64_t delta_ms = (gps_ns - host_ns) / 1000000;
+    if (std::abs(delta_ms) <= sync_step_threshold_ms_) {
+      return;
+    }
+    timespec ts{};
+    ts.tv_sec = static_cast<time_t>(gps_ns / 1000000000LL);
+    ts.tv_nsec = static_cast<long>(gps_ns % 1000000000LL);
+    if (::clock_settime(CLOCK_REALTIME, &ts) == 0) {
+      ++sync_steps_;
+      RCLCPP_WARN(
+        get_logger(), "host clock stepped by %+.3f s to GPS time (sync_steps=%zu)",
+        delta_ms / 1000.0, sync_steps_);
+    } else {
+      RCLCPP_ERROR(
+        get_logger(), "clock_settime failed (%s) — disabling sync_host_clock. "
+                      "run the node as root (CAP_SYS_TIME) or use chrony instead.",
+        std::strerror(errno));
+      sync_host_clock_ = false;
+    }
   }
 
   // ---- 消息填充与发布（坐标系约定与 ROS1 参考实现逐项一致） ----
@@ -398,10 +441,14 @@ private:
   std::string frame_id_;
   bool publish_twist_ = true;
   bool use_gps_time_ = true;
+  bool sync_host_clock_ = false;
+  int sync_step_threshold_ms_ = 200;
 
-  // ---- 时间戳回退守卫 ----
+  // ---- 时间戳回退守卫与授时状态 ----
   int64_t last_stamp_nanos_ = 0;
   std::size_t gps_stamp_fallbacks_ = 0;
+  double gps_host_offset_ms_ = 0.0;  // 主机钟 - GPS 钟（+ = 主机快），链路统计可见
+  std::size_t sync_steps_ = 0;
 
   // ---- 解析器与发布器 ----
   ins570d::Parser parser_;

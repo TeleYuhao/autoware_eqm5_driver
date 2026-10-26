@@ -142,10 +142,13 @@ BEST_EFFORT 测试会直接失败（收不到任何消息）。
 | `frame_id` | `base_link` | 消息 header.frame_id |
 | `publish_twist` | `true` | 是否发布 TwistStamped |
 | `use_gps_time` | `true` | header.stamp 用帧内协议 GPS 时间（见「时间戳」）；关掉回退主机时间 |
+| `sync_host_clock` | `false` | 授时：用 GPS 时间步进校主机钟（需 root/CAP_SYS_TIME；见 docs/ins570d-授时与时基统一方案.md） |
+| `sync_step_threshold_ms` | `200` | 步进阈值 ms：偏差超此值才步进 |
 
 串口：8N1、无流控、100ms 读超时；断线自动重连（指数退避 0.5s×2 封顶 5s），
 重连后 `tcflush` 清掉积压数据重新同步。节点每 5s 打一行链路统计
-（fps / 63B 与 88B 计数 / XOR 失败数 / GPS 打戳回退次数）。
+（fps / 63B 与 88B 计数 / XOR 失败数 / GPS 打戳回退次数 gps_stamp_fallback /
+主机钟-GPS 钟偏差 gps_host_offset / 授时步进次数 sync_steps）。
 
 ## 时间戳
 
@@ -161,6 +164,11 @@ BEST_EFFORT 测试会直接失败（收不到任何消息）。
 - 时间倒退（相对上一帧已发时间戳），此时为保序回退 `now()`。
 
 `use_gps_time:=false` 可整体退回旧行为（主机 `now()`）。
+
+链路统计中的 `gps_host_offset`（主机钟 − GPS 钟，+ = 主机快）常年可见两钟
+偏差；`sync_host_clock:=true`（需 root）时偏差超过 `sync_step_threshold_ms`
+（默认 200ms）即以 GPS 时间步进校主机钟，使雷达/相机等主机时基传感器与
+GPS 时基合并。完整上车流程见 `docs/ins570d-授时与时基统一方案.md`。
 
 ## 已知限制
 

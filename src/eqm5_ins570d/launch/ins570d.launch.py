@@ -19,6 +19,8 @@ def generate_launch_description():
     baudrate = LaunchConfiguration("baudrate")
     frame_id = LaunchConfiguration("frame_id")
     publish_twist = LaunchConfiguration("publish_twist")
+    use_gps_time = LaunchConfiguration("use_gps_time")
+    sync_host_clock = LaunchConfiguration("sync_host_clock")
 
     return LaunchDescription(
         [
@@ -26,6 +28,11 @@ def generate_launch_description():
             DeclareLaunchArgument("baudrate", default_value="115200"),
             DeclareLaunchArgument("frame_id", default_value="base_link"),
             DeclareLaunchArgument("publish_twist", default_value="true"),
+            # header.stamp 用帧内 GPS 时间（默认开）；关闭则退回主机时间
+            DeclareLaunchArgument("use_gps_time", default_value="true"),
+            # 授时：用 GPS 时间步进校主机钟（需 root；首次步进建议在其他
+            # 传感器启动前完成，见 docs/ins570d-授时与时基统一方案.md）
+            DeclareLaunchArgument("sync_host_clock", default_value="false"),
             Node(
                 package="eqm5_ins570d",
                 executable="ins570d_node",
@@ -38,6 +45,10 @@ def generate_launch_description():
                         "baudrate": ParameterValue(baudrate, value_type=int),
                         "frame_id": frame_id,
                         "publish_twist": ParameterValue(publish_twist, value_type=bool),
+                        "use_gps_time": ParameterValue(use_gps_time, value_type=bool),
+                        "sync_host_clock": ParameterValue(
+                            sync_host_clock, value_type=bool
+                        ),
                     }
                 ],
                 remappings=[
