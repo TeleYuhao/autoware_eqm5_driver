@@ -94,8 +94,8 @@ struct InsFrame
   int diff_heading_status = -1;        // type 32: Data3
   bool wheel_speed_available = false;  // type 33: Data2 != 0
 
-  // ---- GPS 时间（帧内时间，驱动消息时间戳不用它，仅供诊断）----
-  uint32_t gps_tow_ms = 0;  // offset 52，周内毫秒
+  // ---- GPS 时间（帧内时间；默认用它打 header.stamp，见 gps_week_tow_to_unix_nanos）----
+  uint32_t gps_tow_ms = 0;  // offset 52，周内 0.25ms tick（字段名沿用参考实现，LSB=0.00025s）
   uint32_t gps_week = 0;    // offset 58
 
   // ---- 88 字节帧扩展字段（63 字节帧保持默认）----
@@ -182,6 +182,18 @@ inline EnuVelocity ned_to_enu(double north_mps, double east_mps, double down_mps
   v.y = north_mps;
   v.z = -down_mps;
   return v;
+}
+
+// GPS 周 + 周内秒 -> Unix 纪元纳秒（UTC）。
+// GPS 纪元 = 1980-01-06 00:00:00 UTC = Unix 315964800；GPS 领先 UTC 18s（当前
+// 跳秒，上次调整 2017-01-01），设备时间不含跳秒故固定扣 18。
+inline int64_t gps_week_tow_to_unix_nanos(uint32_t gps_week, double tow_seconds)
+{
+  constexpr int64_t kGpsEpochUnixNanos = 315964800LL * 1000000000LL;
+  constexpr int64_t kGpsUtcLeapNanos = 18LL * 1000000000LL;
+  const int64_t week_nanos = static_cast<int64_t>(gps_week) * 604800LL * 1000000000LL;
+  return kGpsEpochUnixNanos + week_nanos +
+         static_cast<int64_t>(std::llround(tow_seconds * 1e9)) - kGpsUtcLeapNanos;
 }
 
 // 流式解析器：feed 进原始字节，吐出校验通过的完整帧。

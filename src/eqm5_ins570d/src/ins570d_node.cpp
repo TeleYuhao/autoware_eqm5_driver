@@ -22,8 +22,10 @@
 //   twist                  geometry_msgs/TwistStamped             默认 QoS
 //     - NED→ENU 速度（publish_twist 参数开关，默认开）。
 //
-// 时间戳：全部使用驱动解析完一帧后的系统时间（this->now()），不用协议内 GPS
-// 时间；详见 README「时间戳」一节。
+// 时间戳：默认用帧内协议 GPS 时间（周+周内秒，0.25ms 分辨率）打 header.stamp，
+// 消灭串口批读（VTIME=100ms）+处理延迟带来的抖动（主机时间实测 dt std 7.4ms、
+// max 165ms）；GPS 时间无效或时间倒退时回退 this->now() 并计数（链路统计可见），
+// use_gps_time 参数可关。详见 README「时间戳」一节。
 
 #include <termios.h>
 #include <fcntl.h>
@@ -65,6 +67,7 @@ public:
     baudrate_ = static_cast<int>(declare_parameter<int64_t>("baudrate", 115200));
     frame_id_ = declare_parameter<std::string>("frame_id", "base_link");
     publish_twist_ = declare_parameter<bool>("publish_twist", true);
+    use_gps_time_ = declare_parameter<bool>("use_gps_time", true);
 
     // 注意：刻意不用 SensorDataQoS（BEST_EFFORT）。车端点云畸变校正组件
     // DistortionCorrectorComponent（remap ~/input/imu -> /sensing/imu/imu_data，
@@ -81,10 +84,10 @@ public:
 
     RCLCPP_INFO(
       get_logger(),
-      "INS570D driver: port=%s baud=%d frame_id=%s publish_twist=%d gravity=%.7f "
+      "INS570D driver: port=%s baud=%d frame_id=%s publish_twist=%d use_gps_time=%d gravity=%.7f "
       "(协议 63B/88B 均支持；两个波特率 115200/230400 均可配)",
       serial_port_.c_str(), baudrate_, frame_id_.c_str(), publish_twist_ ? 1 : 0,
-      ins570d::kDefaultGravity);
+      use_gps_time_ ? 1 : 0, ins570d::kDefaultGravity);
   }
 
   // 主循环：打开串口 -> 读/解析/发布；出错关闭后指数退避重连（封顶 5s）。
@@ -204,14 +207,34 @@ private:
       const double window_s = (t_now - t_log_last).seconds();
       if (window_s >= 5.0) {
         RCLCPP_INFO(
-          get_logger(), "link: %.1f fps (63B=%zu 88B=%zu total=%zu) xor_fail=%zu buffered=%zu",
+          get_logger(), "link: %.1f fps (63B=%zu 88B=%zu total=%zu) xor_fail=%zu buffered=%zu "
+                        "gps_stamp_fallback=%zu",
           static_cast<double>(frames_since_log) / window_s, count_63_, count_88_,
-          count_total_, parser_.xor_fail_count(), parser_.buffered_bytes());
+          count_total_, parser_.xor_fail_count(), parser_.buffered_bytes(),
+          gps_stamp_fallbacks_);
         frames_since_log = 0;
         t_log_last = t_now;  // 复位窗口，fps 分母始终是本窗口时长
       }
     }
     return true;
+  }
+
+  // ---- 时间戳：默认协议 GPS 时间，无效/倒退回退主机时间 ----
+  // GPS 时间是采样时刻，直接消灭串口批读与解析延迟的抖动；回退保序（时间戳
+  // 严格不倒退），回退次数在链路统计行可见，正常流上应恒为 0。
+  rclcpp::Time make_stamp(const ins570d::InsFrame & f)
+  {
+    if (use_gps_time_ && f.gps_time_valid()) {
+      const int64_t ns = ins570d::gps_week_tow_to_unix_nanos(f.gps_week, f.gps_tow_seconds());
+      if (ns >= last_stamp_nanos_) {
+        last_stamp_nanos_ = ns;
+        return rclcpp::Time(ns, RCL_SYSTEM_TIME);
+      }
+      ++gps_stamp_fallbacks_;  // 设备时间倒退（异常流），保序回退
+    } else if (use_gps_time_) {
+      ++gps_stamp_fallbacks_;  // GPS 时间无效（未定位/冷启动）
+    }
+    return now();
   }
 
   // ---- 消息填充与发布（坐标系约定与 ROS1 参考实现逐项一致） ----
@@ -242,7 +265,7 @@ private:
       type32_ever_ = true;
     }
 
-    const rclcpp::Time stamp = now();
+    const rclcpp::Time stamp = make_stamp(f);
 
     // ---------- sensor_msgs/Imu（FLU，SensorDataQoS）----------
     // 设备轴系 X前Y右Z下 -> FLU（REP-103 x前y左z上）取反约定（参考实现
@@ -374,6 +397,11 @@ private:
   int baudrate_ = 115200;
   std::string frame_id_;
   bool publish_twist_ = true;
+  bool use_gps_time_ = true;
+
+  // ---- 时间戳回退守卫 ----
+  int64_t last_stamp_nanos_ = 0;
+  std::size_t gps_stamp_fallbacks_ = 0;
 
   // ---- 解析器与发布器 ----
   ins570d::Parser parser_;

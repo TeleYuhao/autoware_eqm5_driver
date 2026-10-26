@@ -530,6 +530,31 @@ int main()
     }
   }
 
+  // ========== T9: GPS 时间 -> Unix 纳秒（UTC，扣 18s 跳秒） ==========
+  {
+    // GPS 纪元本身：week=0, tow=18s（GPS 领先 UTC 18s）-> 1980-01-06 00:00:00 UTC
+    check_int(
+      "T9 gps epoch (w0,tow18)",
+      ins570d::gps_week_tow_to_unix_nanos(0, 18.0),
+      315964800LL * 1000000000LL);
+    // 2026-01-01 00:00:00 UTC = Unix 1767225600。距 GPS 纪元 1451260800s =
+    // 2399 周余 345600s；GPS 领先 18s 故 tow = 345600 + 18 = 345618。
+    check_int(
+      "T9 2026-01-01 (w2399,tow345618)",
+      ins570d::gps_week_tow_to_unix_nanos(2399, 345618.0),
+      1767225600LL * 1000000000LL);
+    // 0.25ms 分辨率：tow 相邻 tick 差恰为 250000 ns，且 llround 无浮点漂移
+    const int64_t a = ins570d::gps_week_tow_to_unix_nanos(2400, 100.0);
+    const int64_t b = ins570d::gps_week_tow_to_unix_nanos(2400, 100.00025);
+    check_int("T9 tick resolution", b - a, 250000LL);
+    // 周翻转：tow=604800（一周末尾）进位到下周 0
+    check_int(
+      "T9 week rollover",
+      ins570d::gps_week_tow_to_unix_nanos(2401, 0.0) -
+        ins570d::gps_week_tow_to_unix_nanos(2400, 604800.0),
+      0LL);
+  }
+
   std::printf("\n==== eqm5_ins570d protocol selftest: %d passed, %d failed ====\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;
 }
