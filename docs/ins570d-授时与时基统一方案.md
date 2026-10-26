@@ -94,8 +94,12 @@ ros2 launch eqm5_ins570d ins570d.launch.py sync_host_clock:=true
 #    sync_steps >= 1（首次启用了授时的话）
 #
 # 2. 全传感器启动后，录 1 分钟包并检查 IMU-雷达时间对齐：
-ros2 bag record -d 60 -o /tmp/timesync_check \
+#    注意 -d 是分片时长而非自动停止（实测会一直录到手动打断），用 timeout 控时长
+timeout -s INT 60 ros2 bag record -o /tmp/timesync_check \
     /sensing/imu/imu_data /sensing/lidar/front/pointcloud_raw_ex
+#    分析：python3 src/eqm5_ins570d/tools/timesync_check.py /tmp/timesync_check
+#    判定（2026-10-26 实车实测基准）：lidar−前向IMU 戳差 mean≈5ms/max≈10ms（IMU 100Hz
+#    半周期）、数分钟无漂移趋势 = 两时基已合并；恒定偏差 >30ms = 时基未合并，查授时/chrony
 #    回放/读取检查：imu stamp 与最新 lidar stamp 差值应在几十 ms 内
 #    （也可直接 python 读两条消息的 header.stamp 相减）
 #
@@ -104,6 +108,12 @@ ros2 bag record -d 60 -o /tmp/timesync_check \
 ```
 
 ### 常见问题
+
+- **本车机 chrony 在跑**（2026-10-26 实测：chronyd active，对公网 NTP，误差
+  ~20ms 内）：GPS 步进与 chrony 会同时管主机钟。两者时间源一致（GPS 换算即
+  UTC，NTP 也是 UTC），偏差仅数十 ms，不会打架；但 chrony 会把 GPS 步进后的
+  残差缓慢拉回 NTP。要"纯 GPS 授时"就 `sudo systemctl disable --now chrony`；
+  车间离线时 chrony 自动失效，GPS 步进不受影响。
 
 - **`gps_stamp_fallback` 持续增长**：设备 GPS 时间无效（周内秒=0/周过小），
   先确认 INS 已定位（`/sensing/gnss/fix` status 非 NO_FIX）；地下车库/首冷启动

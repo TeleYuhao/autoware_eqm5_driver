@@ -21,6 +21,7 @@ def generate_launch_description():
     publish_twist = LaunchConfiguration("publish_twist")
     use_gps_time = LaunchConfiguration("use_gps_time")
     sync_host_clock = LaunchConfiguration("sync_host_clock")
+    sync_step_threshold_ms = LaunchConfiguration("sync_step_threshold_ms")
 
     return LaunchDescription(
         [
@@ -33,6 +34,8 @@ def generate_launch_description():
             # 授时：用 GPS 时间步进校主机钟（需 root；首次步进建议在其他
             # 传感器启动前完成，见 docs/ins570d-授时与时基统一方案.md）
             DeclareLaunchArgument("sync_host_clock", default_value="false"),
+            # 步进阈值 ms：|主机-GPS| 超过才步进（默认 200，见授时文档 §3）
+            DeclareLaunchArgument("sync_step_threshold_ms", default_value="200"),
             Node(
                 package="eqm5_ins570d",
                 executable="ins570d_node",
@@ -48,6 +51,9 @@ def generate_launch_description():
                         "use_gps_time": ParameterValue(use_gps_time, value_type=bool),
                         "sync_host_clock": ParameterValue(
                             sync_host_clock, value_type=bool
+                        ),
+                        "sync_step_threshold_ms": ParameterValue(
+                            sync_step_threshold_ms, value_type=int
                         ),
                     }
                 ],

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CycloneDDS 网络隔离配置：DDS 只走环回 + 雷达网口 eno1，不碰 eth0(办公网)/wwan0(LTE)。
+
+  用途：起 4×雷达后若办公网/远程查看变卡或掉线，怀疑 DDS 发现组播/数据流溢出到
+  eth0 时启用。启用方式（在 source ROS 环境之后、起节点之前）：
+      export CYCLONEDDS_URI=file://$(repo 根)/cyclonedds_eno1.xml
+
+  注意取舍：启用后 eth0 上的其他机器（如办公网里的 RViz）将看不到本机话题；
+  需要跨网查看时删掉该环境变量重启节点即可。默认不接入 start_all_sensors.sh，
+  由操作者按需启用。
+-->
+<CycloneDDS>
+  <Domain>
+    <General>
+      <Interfaces>
+        <NetworkInterface name="lo"/>
+        <NetworkInterface name="eno1"/>
+      </Interfaces>
+      <AllowMulticast>default</AllowMulticast>
+    </General>
+  </Domain>
+</CycloneDDS>

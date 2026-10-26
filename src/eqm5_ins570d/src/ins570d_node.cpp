@@ -235,7 +235,9 @@ private:
   {
     if (use_gps_time_ && f.gps_time_valid()) {
       const int64_t ns = ins570d::gps_week_tow_to_unix_nanos(f.gps_week, f.gps_tow_seconds());
-      gps_host_offset_ms_ = (ns - now().nanoseconds()) / 1e6;  // 主机钟 - GPS 钟偏差
+      // 主机钟 − GPS 钟（+ = 主机快，与 README/授时文档一致）；GPS 采样时刻
+      // 早于本行执行（串口传输+解析），故正常流上略偏正（~8ms @88B/115200）。
+      gps_host_offset_ms_ = (now().nanoseconds() - ns) / 1e6;
       maybe_sync_clock(ns);
       if (ns >= last_stamp_nanos_) {
         last_stamp_nanos_ = ns;
