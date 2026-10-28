@@ -1,3 +1,36 @@
+#include <cstdlib>
+#include <time.h>   // struct timespec（辅助函数独立于 ROS 分支使用）
+
+/**
+ * @brief 时间戳常数补偿（授时票 03）
+ *
+ * 环境变量 CAMERA_STAMP_OFFSET_NS（整数纳秒，默认 0 = 不补偿，与历史行为
+ * 完全一致，回滚安全）。正值把发布时间戳整体后移（晚），负值整体前移（早）；
+ * camera_info 与图像同一时间戳，随之同步平移。
+ * 取值来源：相机曝光→时间戳固定延迟标定，
+ * 见 camera_drive/tools/calib_camera_latency.py（输出行会给出现成的值）。
+ * 注意：本函数定义在 SUPPORT_ROS1/ROS2 两个条件块之外，两种构建都要能用。
+ */
+static struct timespec apply_stamp_offset(struct timespec t)
+{
+    const char *env = ::getenv("CAMERA_STAMP_OFFSET_NS");
+    if (env == nullptr || env[0] == '\0') {
+        return t;
+    }
+    long long ns = ::atoll(env);   // 非法输入得到 0，行为等同不补偿
+    if (ns == 0) {
+        return t;
+    }
+    long long nsec = (long long)t.tv_nsec + ns;
+    t.tv_sec += (time_t)(nsec / 1000000000LL);
+    t.tv_nsec = (long)(nsec % 1000000000LL);
+    if (t.tv_nsec < 0) {           // 负偏移借位
+        t.tv_nsec += 1000000000L;
+        t.tv_sec -= 1;
+    }
+    return t;
+}
+
 #ifdef SUPPORT_ROS1
 #include "../inc/camera_publish.h"
 
@@ -40,6 +73,9 @@ CCameraPublisher::~CCameraPublisher()
  */
 bool CCameraPublisher::Publisher(struct timespec stTime, unsigned char *pData, int nDatalen)
 {
+    // 时间戳常数补偿（见文件头 apply_stamp_offset 说明；默认 0 不改变行为）
+    stTime = apply_stamp_offset(stTime);
+
     // 检查数据有效性
     if (pData == nullptr || nDatalen <= 0) {
         // ROS_WARN("Invalid image data: null pointer or zero length");
@@ -144,6 +180,9 @@ CCameraPublisher::~CCameraPublisher()
 
 bool CCameraPublisher::Publisher(struct timespec stTime, unsigned char *pData, int nDatalen)
 {
+    // 时间戳常数补偿（见文件头 apply_stamp_offset 说明；默认 0 不改变行为）
+    stTime = apply_stamp_offset(stTime);
+
     // 创建压缩图像消息对象
     sensor_msgs::msg::CompressedImage image_msg;
 

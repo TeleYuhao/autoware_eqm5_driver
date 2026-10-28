@@ -528,3 +528,37 @@ ros2 topic bw  /cam0/compressed       # 看实际带宽
 | 只看图 / 录包 / 低带宽场景 | **camera_drive 够用**，修好①即可 |
 | 要接 Autoware 标定链路（需 CameraInfo） | 按 §4 补 CameraInfo 发布（方案 A 硬编码表，不加依赖），否则用 eqm5_cam_v4l2 |
 | 需要「高采集率 + 低发布率」 | camera_drive 需**加丢帧代码**（见 §3）；eqm5_cam_v4l2 有现成 `fps_cap` |
+---
+
+## 时间戳常数补偿 CAMERA_STAMP_OFFSET_NS（授时票 03）
+
+**是什么**：`camera_publish.cpp` 新增环境变量 `CAMERA_STAMP_OFFSET_NS`（整数
+纳秒，**默认 0 = 不补偿，与历史行为完全一致，回滚只需 unset**）。正值把发布
+时间戳整体后移（晚），负值整体前移（早）；`camera_info` 与图像同戳随之平移。
+实现见 `camera_publish.cpp` 文件头 `apply_stamp_offset()`（ROS1/ROS2 两分支
+共用，定义在条件编译之外）。
+
+**为什么**：相机戳来自设备采集时刻，曝光→打戳存在固定延迟；多传感器融合时
+按标定值做常数补偿即可与 IMU/雷达对齐（全车时基关系见
+`docs/ins570d-授时与时基统一方案.md`）。
+
+**怎么标**（有激励的行驶数据即可，窗口内不要跨授时步进）：
+
+```bash
+source /opt/ros/humble/setup.bash
+python3 camera_drive/tools/calib_camera_latency.py <录包目录> \
+    [--cameras camera_01,camera_02]        # 缺省自动检测全部相机
+# 方法: 帧间运动能量 × IMU 角速度互相关; 输出每路 L(ms) 与现成的
+# CAMERA_STAMP_OFFSET_NS 取值, ρ<0.15 或检测到窗口内时钟步进会标"不可信"
+```
+
+**怎么用**：
+
+```bash
+export CAMERA_STAMP_OFFSET_NS=-35500000   # 以标定输出为准（此处 L=+35.5ms 示例）
+./tztek_camera.sh ros2 223 10             # 环境变量会被 demo 进程继承
+```
+
+**验证**：设为 X 后 `ros2 topic echo --once /sensing/camera/camera_01/image/compressed
+--field header.stamp` 应整体平移 X；录包前后对比相机−IMU 戳差应平移 X。
+改后需在车机重编（`./build.sh 4`，x86 开发机不可编）。
