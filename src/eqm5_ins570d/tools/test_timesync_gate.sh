@@ -44,12 +44,10 @@ expect stepped 10
 expect converged 10
 
 # --- 用例 3: 防假收敛——只有一帧统计（offset 还是初始 +0.0ms）不得放行 ---
-: >"$TMP/log"; stats 120 0 +0.0 0 >"$TMP/log"
+stats 120 0 +0.0 0 >"$TMP/log"
 expect timeout 2
 
 # --- 用例 4: 防假收敛——GPS 未定位（fallback 在涨），offset 小也不放行 ---
-{ stats 150 0 +0.0 0; stats 0.0 750 +0.0 0; } >"$TMP/log"
-# fps=0 的帧其实不会带新 offset；再补两帧 fallback 持续增长的正常 fps 帧
 { stats 150 0 +0.0 0; stats 148 750 +0.0 0; } >"$TMP/log"
 expect timeout 2
 

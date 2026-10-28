@@ -208,7 +208,8 @@ INS570D GPS ──(INS 消息打戳, use_gps_time)──> IMU/fix/twist/heading 
               │    └─ 可选设备时间: use_sensor_time（等 D1 判定，默认 false）
               ├─ 7×GMSL 相机: 设备采集时刻（主机钟）──可选取;
               │    └─ 常数补偿 CAMERA_STAMP_OFFSET_NS（默认 0）
-              ├─ 2×ARS408: now()（主机钟，帧到达时刻）
+              ├─ 2×ARS408: now()（主机钟，周期快照发布时刻；spec 可选项"提前
+              │    到 CAN 帧到达时刻"未做，挂账见 §6.4）
               ├─ 底盘 CAN: now()（主机钟，不动）
               └─ mcap 录包: 收包时刻（主机钟）
 ```
@@ -252,4 +253,5 @@ timeout 三路径 + `--skip`）。terminals 版 INS 为 1 号标签，输出 tee
 3. **D3** setcap CAP_SYS_TIME 部署并重编后复查；
 4. 授时后录 ≥10min 全传感器包 → `timesync_report.py` 出验收基线（spec 验收②③）
    → 回填本节与 spec；
-5. CAN 进入/退出自动流程复验（与授时同场做，安全员在位）。
+5. CAN 进入/退出自动流程复验（与授时同场做，安全员在位）；
+6. 毫米波打戳提前到 CAN 帧到达时刻（spec 可选低优先级，本轮未做：ARS408 消息无 header，需改 eqm5_ars408 发布链路，收益相对成本小；若 radar−IMU 基线显示需要再做，挂账于此）。

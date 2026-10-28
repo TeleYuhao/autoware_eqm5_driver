@@ -187,7 +187,6 @@ def main() -> int:
         return 1
     span_s = (imu_ns[-1] - imu_ns[0]) / 1e9
     imu_excited = float(imu_w.std()) if len(imu_w) else 0.0
-    step_ok = True
     print("==== 相机采集延迟标定 ====")
     print(
         f"bag={args.bag} 覆盖 {span_s:.1f}s  imu={len(imu_ns)}帧 "
@@ -201,40 +200,37 @@ def main() -> int:
         if len(ns) < 50:
             print(f"{n}: 帧过少({len(ns)}), 跳过")
             continue
-        # 窗口内时钟步进防护（票面要求: 标定窗口不要跨越时钟步进）
+        # 窗口内时钟步进防护（票面要求: 标定窗口不要跨越时钟步进），按相机判定
         d = forward_pair_delta(ns, imu_ns)
         head, tail = d[: len(d) // 5].mean(), d[-len(d) // 5 :].mean()
         guard = abs(tail - head)
-        if guard > STEP_GUARD_MS:
-            step_ok = False
+        cam_step_ok = guard <= STEP_GUARD_MS
         lag, rho = calibrate(ns, e, imu_ns, imu_w, args.grid_ms, args.max_lag_ms)
         if lag is None:
             print(f"{n}: 信号无效(静止/过短), 跳过")
             continue
-        trusted = rho >= MIN_RHO and step_ok and imu_excited > 1e-4
+        trusted = rho >= MIN_RHO and cam_step_ok and imu_excited > 1e-4
         off_ns = int(round(-lag * 1e6))
         results[n] = dict(
             lag_ms=round(lag, 1),
             rho=round(rho, 3),
             offset_ns=off_ns,
+            guard_ms=round(float(guard), 1),
             trusted=bool(trusted),
         )
         tag = "OK" if trusted else "不可信"
         print(
-            f"{n}: L={lag:+.1f}ms (ρ={rho:.2f}) [{tag}]  "
+            f"{n}: L={lag:+.1f}ms (ρ={rho:.2f}, 步进guard={guard:.1f}ms) [{tag}]  "
             f"对齐曝光设 CAMERA_STAMP_OFFSET_NS={off_ns}"
         )
-    if not step_ok:
+    if any(not r.get("guard_ms", 0) <= STEP_GUARD_MS for r in results.values()):
         print(
-            "WARN: 检测到窗口内疑似时钟步进(首尾δ差>50ms), 上面的 L 不可用, "
+            "WARN: 检测到窗口内疑似时钟步进(首尾δ差>50ms), 对应相机的 L 不可用, "
             "请换无步进窗口(授时步进前后各留余量)重测"
         )
     if imu_excited <= 1e-4:
         print("WARN: IMU 几乎无激励(静止数据), 互相关无峰值可辨")
-    print(
-        f"步进检查: 首尾δ差 guard={'OK' if step_ok else 'FAIL'}; "
-        f"判定阈值 ρ≥{MIN_RHO}"
-    )
+    print(f"判定阈值: ρ≥{MIN_RHO}, 步进guard≤{STEP_GUARD_MS:g}ms(按相机)")
     if args.json:
         import json
 

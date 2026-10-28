@@ -253,7 +253,8 @@ for arg in "$@"; do
         all)                   COMPONENTS="$ALL_COMPONENTS" ;;
         camera|lidar|radar|ins|can)  COMPONENTS="$COMPONENTS $arg" ;;
         -h|--help)
-            sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            # 打印头注释横幅(首行到第二条 ==== 分隔线), 行号自适应头注释长度
+            awk '/^# =+$/{c++; if(c==2) exit} c>=1' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) die "未知参数: $arg (组件: $ALL_COMPONENTS; 动作: start/stop/status)" ;;

@@ -58,18 +58,15 @@ def iter_pcap_udp(path):
         if len(gh) < 24:
             raise ValueError("pcap 文件过小")
         magic = gh[:4]
+        # 魔数 → (字节序, 小数段除数): 微秒 pcap 除 1e3, 纳秒 pcap 除 1
         if magic == b"\xd4\xc3\xb2\xa1":
-            endian, usec_div = "<", 1000
+            endian, frac_div = "<", 1000  # LE 微秒
         elif magic == b"\xa1\xb2\xc3\xd4":
-            endian, usec_div = ">", 1000
+            endian, frac_div = ">", 1000  # BE 微秒
         elif magic == b"\x4d\x3c\xb2\xa1":
-            endian, usec_div = (
-                "<",
-                1000,
-            )  # nanosecond pcap: 同布局, 纳秒字段(兼容微秒处理会错, 罕见, 提示)
-            print("WARN: 纳秒精度 pcap, 时间精度按整包处理", file=sys.stderr)
+            endian, frac_div = "<", 1  # LE 纳秒
         elif magic == b"\xa1\xb2\x3c\x4d":
-            endian, usec_div = ">", 1000
+            endian, frac_div = ">", 1  # BE 纳秒
         else:
             raise ValueError(
                 f"不是经典 pcap(魔数 {magic.hex()})——pcapng 请先 "
@@ -84,7 +81,7 @@ def iter_pcap_udp(path):
             data = f.read(caplen)
             if len(data) < caplen:
                 break
-            host_ns = ts_sec * 1_000_000_000 + ts_frac * usec_div
+            host_ns = ts_sec * 1_000_000_000 + ts_frac * frac_div
             payload = extract_udp_payload(data, linktype)
             if payload is not None:
                 yield host_ns, payload
@@ -252,10 +249,14 @@ def main() -> int:
         host_ns, dports, payloads = run_udp(ports, args.duration_s)
     else:
         host_ns, dports, payloads = [], [], []
-        for h, (p, payload) in iter_pcap_udp(args.pcap):
-            host_ns.append(h)
-            dports.append(p)
-            payloads.append(payload)
+        try:
+            for h, (p, payload) in iter_pcap_udp(args.pcap):
+                host_ns.append(h)
+                dports.append(p)
+                payloads.append(payload)
+        except (ValueError, OSError) as e:
+            print(f"FAIL: 读取抓包失败({e})")
+            return 1
         if not host_ns:
             print("FAIL: 抓包里没有目标 UDP 端口(2001/3001/4001/5001)的数据")
             return 1

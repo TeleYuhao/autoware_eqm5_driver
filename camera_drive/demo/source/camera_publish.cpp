@@ -17,7 +17,7 @@ static struct timespec apply_stamp_offset(struct timespec t)
     if (env == nullptr || env[0] == '\0') {
         return t;
     }
-    long long ns = ::atoll(env);   // 非法输入得到 0，行为等同不补偿
+    long long ns = ::atoll(env);   // 非整数前缀时按前缀解析(如 "12abc"→12), 只写纯整数
     if (ns == 0) {
         return t;
     }
