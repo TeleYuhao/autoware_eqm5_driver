@@ -37,6 +37,33 @@ git pull
 colcon build --packages-select eqm5_ins570d
 ```
 
+### 第 0 步附：一次性部署（授时权限与 chrony）
+
+**CAP_SYS_TIME setcap 标准部署（决策项 D3，待上车确认）**：步进授时需要
+CAP_SYS_TIME。标准做法是只给 INS 节点二进制授权，**不用 root 跑整个节点**：
+
+```bash
+NODE_BIN=$(readlink -f install/eqm5_ins570d/lib/eqm5_ins570d/ins570d_node)
+sudo setcap cap_sys_time+ep "$NODE_BIN"
+getcap "$NODE_BIN"        # 应显示 cap_sys_time=ep
+```
+
+注意：`colcon build` 重新链接后 capability 会丢失，**重编后需重新执行**并用
+`getcap` 复查。没配好时节点会打印
+`clock_settime failed (Operation not permitted) — disabling sync_host_clock`
+并自动关闭授时（链路统计 `sync_steps` 不再增长）。
+
+**chrony 处置（决策项 D2，待上车确认）**：本车机 chronyd 对公网 NTP
+（2026-10-26 实测 active）。推荐纯 GPS 授时配置：
+
+```bash
+sudo systemctl disable --now chrony    # 推荐：避免 GPS 步进后的残差被公网 NTP 缓慢拉回
+```
+
+若需保留 chrony（车间在线场景），接受数十 ms 级拉锯即可——两者时间源同为
+UTC，不会发散；车间离线时 chrony 自动失效，不影响 GPS 步进。
+上车确认后把最终处置写回本节。
+
 ### 第 1 步：测量当前偏差 δ（不启授时，只看数）
 
 只启动 INS（其他传感器不动）：
@@ -75,13 +102,14 @@ ros2 launch eqm5_ins570d ins570d.launch.py sync_host_clock:=true
 
 **两个注意事项**：
 
-1. **需要 root**（CAP_SYS_TIME）。车端节点以非 root 跑的话会看到
-   `clock_settime failed (Operation not permitted) — disabling sync_host_clock`，
-   此时要么用 root 跑本节点，要么走 §4 备选 C（chrony）；
+1. **需要 CAP_SYS_TIME**。车端节点以非 root 跑的话，标准部署是 setcap
+   （见第 0 步附）；缺权限时会看到
+   `clock_settime failed (Operation not permitted) — disabling sync_host_clock`；
 2. **步进瞬间系统钟跳变**。正在跑的其他节点（雷达/相机驱动、TF）会看到时间
-   跳变。所以：**首次步进在其他传感器启动前完成**（先单启 INS 让它跳完，
-   再 `start_all_sensors.sh` 起其余组件），或者步进后重启全部传感器。
-   之后的维护性步进（主机钟慢慢漂过阈值）是小幅跳变，重启一次即可。
+   跳变。现在默认顺序由一键启动脚本自动保证（无参数全启时 INS 最先启动，
+   授时门放行后才起其余组件，见 §3 参数表 `TIMESYNC_GATE*`）；
+   手工操作时仍按老规矩：**首次步进在其他传感器启动前完成**，或步进后重启
+   全部传感器。之后的维护性步进（主机钟慢慢漂过阈值）是小幅跳变，重启一次即可。
 
 ### 第 4 步：验证清单
 
@@ -128,8 +156,18 @@ timeout -s INT 60 ros2 bag record -o /tmp/timesync_check \
 | 参数 | 默认 | 含义 |
 |---|---|---|
 | `use_gps_time` | `true` | IMU/fix 等消息用 GPS 时间打戳 |
-| `sync_host_clock` | `false` | 用 GPS 时间步进校主机钟（需 root） |
+| `sync_host_clock` | `false` | 用 GPS 时间步进校主机钟（需 CAP_SYS_TIME） |
 | `sync_step_threshold_ms` | `200` | 步进阈值 |
+| `INS_SYNC_HOST_CLOCK` | `1` | 一键启动全启时下发 `sync_host_clock`（0=不下发，回滚） |
+| `TIMESYNC_GATE` | `wait` | 授时门：`wait`=等待授时完成，`skip`=跳过等待 |
+| `TIMESYNC_GATE_TIMEOUT_S` | `60` | 授时门超时（秒），超时告警放行不阻塞出车 |
+| `TIMESYNC_GATE_THRESHOLD_MS` | `200` | 授时门收敛阈值（ms），与 `sync_step_threshold_ms` 对齐 |
+
+后四个是一键启动脚本（`start_all_sensors_terminals.sh` / `start_all_sensors.sh`）
+的环境变量，仅在**无参数全启**时生效：INS 最先启动 → 授时门放行 → 其余组件；
+单独启动某组件（如 `ins`）行为与历史版本一致。门逻辑与离线测试见
+`src/eqm5_ins570d/tools/timesync_gate.sh` 与同目录 `test_*.sh`。
+完全回滚旧启动行为：`INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip`。
 
 链路统计行字段：`gps_stamp_fallback`（GPS 打戳回退数，应恒 0）、
 `gps_host_offset`（主机钟−GPS 钟 ms）、`sync_steps`（授时步进次数）。

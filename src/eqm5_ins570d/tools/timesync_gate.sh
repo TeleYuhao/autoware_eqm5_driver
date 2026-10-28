@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# =============================================================================
+# 授时完成门（票 01）：一键启动脚本在"INS 先启、其余传感器后启"之间调用本门，
+# 等待 INS 步进授时完成再放行，让跟随主机钟的传感器不跨越时钟步进。
+#
+# 三条放行路径（+ 一条跳过）：
+#   stepped   日志出现步进记录 host clock stepped ...（时钟刚被拨到 GPS）
+#   converged 连续两帧链路统计满足：fps>1 且 gps_stamp_fallback 不再增长
+#             且 |gps_host_offset| ≤ 阈值（主机钟已与 GPS 对齐/接近对齐）。
+#             要求"连续两帧 + fallback 不增"是为了挡住 GPS 未定位时
+#             gps_host_offset 恒为初始 0.0ms 的假收敛。
+#   timeout   超时告警放行（车间离线 / INS 未定位 / 授时关闭时不阻塞出车）
+#   skip      --skip 跳过开关（TIMESYNC_GATE=skip 时由启动脚本传入），不等待
+#
+# 用法: timesync_gate.sh <ins.log> [timeout_s=60] [threshold_ms=200] [--skip]
+# 退出码: 0 = 放行（所有路径均放行）；1 = 用法错误
+# 机器可判行（测试与日志断言用）: [TIMESYNC_GATE] PASS reason=stepped|converged|timeout|skip
+#
+# 监看的日志行（ins570d_node 每 5s 一行的链路统计与步进 WARN）:
+#   [INFO] ... link: 148.7 fps (...) gps_stamp_fallback=0 gps_host_offset=+8.3ms sync_steps=1
+#   [WARN] ... host clock stepped by +2.345 s to GPS time (sync_steps=1)
+# =============================================================================
+set -u
+
+if [ $# -lt 1 ]; then
+    echo "用法: $0 <ins.log> [timeout_s=60] [threshold_ms=200] [--skip]" >&2
+    exit 1
+fi
+LOG="$1"
+TIMEOUT_S="${2:-60}"
+THRESHOLD_MS="${3:-200}"
+SKIP="${4:-}"
+
+pass() { echo "[TIMESYNC_GATE] PASS reason=$1"; }
+
+if [ "$SKIP" = "--skip" ]; then
+    pass skip
+    exit 0
+fi
+
+# 从一行链路统计里抽字段: <fps> <fallback> <offset_ms>
+field() { # $1=行 $2=正则
+    printf '%s\n' "$1" | sed -n "s/$2/\\1/p" | tail -n 1
+}
+
+SECONDS=0
+while [ "$SECONDS" -lt "$TIMEOUT_S" ]; do
+    # 路径 1: 出现过步进记录 → 时钟已被拨到 GPS，直接放行
+    if grep -aq 'host clock stepped' "$LOG" 2>/dev/null; then
+        pass stepped
+        exit 0
+    fi
+
+    # 路径 2: 连续两帧链路统计 → 收敛判定
+    two="$(grep -a 'gps_host_offset=' "$LOG" 2>/dev/null | tail -n 2)"
+    if [ "$(printf '%s\n' "$two" | grep -c .)" -ge 2 ]; then
+        l1="$(printf '%s\n' "$two" | sed -n '1p')"
+        l2="$(printf '%s\n' "$two" | sed -n '2p')"
+        fps2="$(field "$l2" '.*link: \([0-9.]*\) fps.*')"
+        fb1="$(field "$l1" '.*gps_stamp_fallback=\([0-9]*\).*')"
+        fb2="$(field "$l2" '.*gps_stamp_fallback=\([0-9]*\).*')"
+        off2="$(field "$l2" '.*gps_host_offset=\([+-][0-9.]*\)ms.*')"
+        if [ -n "$fps2" ] && [ -n "$fb1" ] && [ -n "$fb2" ] && [ -n "$off2" ] &&
+           awk -v f="$fps2" -v a="$fb1" -v b="$fb2" -v o="$off2" -v t="$THRESHOLD_MS" \
+               'BEGIN { exit !(f > 1 && a == b && (o < 0 ? -o : o) <= t) }'; then
+            pass converged
+            exit 0
+        fi
+    fi
+
+    sleep 1
+done
+
+# 路径 3: 超时告警放行 —— 授时门只保障质量，不阻塞出车
+echo "[TIMESYNC_GATE] WARN 授时门超时(${TIMEOUT_S}s)未确认收敛（INS 未定位/授时关闭/日志缺失?），告警放行" >&2
+pass timeout
+exit 0

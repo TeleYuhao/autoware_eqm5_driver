@@ -11,6 +11,13 @@
 #
 # 组件: camera(7路GMSL相机) lidar(4×Vanjee雷达) radar(前/后毫米波) ins(INS570D) can(线控底盘)
 #
+# 授时编排(无参数全启时): INS 最先启动 → 授时完成门放行 → 其余组件启动,
+# 让跟随主机钟的雷达/相机/毫米波不跨越 INS 的时钟步进。可用环境变量覆盖:
+#   INS_SYNC_HOST_CLOCK=1       全启时是否下发 sync_host_clock(0=不下发,回滚旧行为)
+#   TIMESYNC_GATE=wait          授时门: wait=等待(默认) skip=跳过等待
+#   TIMESYNC_GATE_TIMEOUT_S=60  授时门超时(秒), 超时告警放行不阻塞出车
+#   TIMESYNC_GATE_THRESHOLD_MS=200  授时门收敛阈值(ms), 与 sync_step_threshold_ms 对齐
+#
 # 可用环境变量覆盖默认配置(均可不设):
 #   CAMERA_MASK=223        相机掩码, 223 = 全部7路(端口{0,1,2,3,4,6,7}, 5号槽空)
 #   CAMERA_FPS_CAP=        ROS2发布帧率上限, 空 = 不限流(采集帧率不变)
@@ -33,6 +40,11 @@ INS_PORT="${INS_PORT:-/dev/ttysWK1}"
 INS_BAUD="${INS_BAUD:-115200}"
 CAN_MODE="${CAN_MODE:-0}"
 LIDAR_ARGS="${LIDAR_ARGS:-}"
+INS_SYNC_HOST_CLOCK="${INS_SYNC_HOST_CLOCK:-1}"
+TIMESYNC_GATE="${TIMESYNC_GATE:-wait}"
+TIMESYNC_GATE_TIMEOUT_S="${TIMESYNC_GATE_TIMEOUT_S:-60}"
+TIMESYNC_GATE_THRESHOLD_MS="${TIMESYNC_GATE_THRESHOLD_MS:-200}"
+TIMESYNC_GATE_SCRIPT="$WS_DIR/src/eqm5_ins570d/tools/timesync_gate.sh"
 
 ALL_COMPONENTS="camera lidar radar ins can"
 ROS_HUMBLE_SETUP="/opt/ros/humble/setup.bash"
@@ -101,17 +113,41 @@ start_lidar() {
 }
 
 # ---------------------------------------------------------------- 启动: INS
+# 可选参数 $1: sync_host_clock 取值(true/false)。全启授时编排传入以开启步进；
+# 单独启动 ins 不传，保持节点默认(false)——单独启动用法行为不变。
 start_ins() {
     if is_running ins; then
         log "ins 已在运行 (PID $(cat "$(pidfile ins)")), 跳过"
         return 0
     fi
     [ -e "$INS_PORT" ] || log "WARN: 串口 $INS_PORT 不存在, INS 将进入重连等待"
+    local sync_arg=""
+    if [ $# -ge 1 ] && [ -n "$1" ]; then
+        sync_arg="sync_host_clock:=$1"
+        log "授时: 本次启动下发 sync_host_clock=$1 (步进校主机钟)"
+    fi
     log "启动 INS570D: $INS_PORT @$INS_BAUD (日志 sensor_logs/ins.log)"
     setsid nohup ros2 launch eqm5_ins570d ins570d.launch.py \
-        serial_port:="$INS_PORT" baudrate:="$INS_BAUD" \
+        serial_port:="$INS_PORT" baudrate:="$INS_BAUD" $sync_arg \
         >"$LOG_DIR/ins.log" 2>&1 &
     echo $! > "$(pidfile ins)"
+}
+
+# ------------------------------------------------- 授时完成门(全启编排用)
+# 等 INS 步进授时完成(步进记录或 δ 收敛)再放行其余组件; 超时告警放行不阻塞出车。
+# 三条路径与假收敛防护见 timesync_gate.sh 头注释; 离线测试 test_timesync_gate.sh。
+wait_timesync_gate() {
+    [ -f "$TIMESYNC_GATE_SCRIPT" ] || { log "WARN: 未找到 $TIMESYNC_GATE_SCRIPT, 跳过授时门"; return 0; }
+    local skip_flag=""
+    # shellcheck disable=SC2086  # 空串时不应展开成参数
+    if [ "$TIMESYNC_GATE" = "skip" ]; then skip_flag="--skip"; fi
+    log "授时门: 等待 INS 授时完成 (超时 ${TIMESYNC_GATE_TIMEOUT_S}s 告警放行; TIMESYNC_GATE=skip 可跳过)"
+    # shellcheck disable=SC2086
+    if ! bash "$TIMESYNC_GATE_SCRIPT" "$LOG_DIR/ins.log" \
+            "$TIMESYNC_GATE_TIMEOUT_S" "$TIMESYNC_GATE_THRESHOLD_MS" $skip_flag; then
+        log "WARN: 授时门脚本异常退出, 放行继续"
+    fi
+    return 0
 }
 
 # ---------------------------------------------------------------- 启动: 底盘 CAN
@@ -217,7 +253,7 @@ for arg in "$@"; do
         all)                   COMPONENTS="$ALL_COMPONENTS" ;;
         camera|lidar|radar|ins|can)  COMPONENTS="$COMPONENTS $arg" ;;
         -h|--help)
-            sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) die "未知参数: $arg (组件: $ALL_COMPONENTS; 动作: start/stop/status)" ;;
@@ -235,7 +271,18 @@ case "$ACTION" in
     start)
         # 雷达/INS/底盘需要 ROS 环境, 先统一 source(相机不依赖)
         source_ros
-        for c in $COMPONENTS; do start_component "$c"; done
+        if [ "$COMPONENTS" = "$ALL_COMPONENTS" ]; then
+            # 授时编排(票 01): INS 最先 → 授时门 → 其余组件, 其余传感器不跨越时钟步进。
+            # 完全回滚旧启动行为: INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip
+            ins_sync="false"
+            [ "$INS_SYNC_HOST_CLOCK" = "1" ] && ins_sync="true"
+            start_ins "$ins_sync"
+            wait_timesync_gate
+            for c in camera lidar radar can; do start_component "$c"; done
+        else
+            # 指定组件启动(含单独 ins): 行为与历史版本一致, 不做授时编排
+            for c in $COMPONENTS; do start_component "$c"; done
+        fi
         sleep 1
         log "启动命令已下发, 当前状态:"
         show_status

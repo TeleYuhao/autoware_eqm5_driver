@@ -3,11 +3,18 @@
 # EQM5 传感器单窗口启动脚本 —— 1 个终端窗口, 每个驱动一个标签页, 实时输出
 #
 # 用法:
-#   ./start_all_sensors_terminals.sh               # 1 个窗口, 5 个标签页(相机/雷达/毫米波/INS/底盘)
-#   ./start_all_sensors_terminals.sh camera lidar  # 只开指定组件的标签页
+#   ./start_all_sensors_terminals.sh               # 1 个窗口, 5 个标签页(INS先启授时→相机/激光/毫米波/底盘)
+#   ./start_all_sensors_terminals.sh camera lidar  # 只开指定组件的标签页(不做授时编排)
 #   ./start_all_sensors_terminals.sh stop          # 全部停止(平时: 关闭窗口或各标签 Ctrl+C)
 #
 # 组件: camera lidar radar ins can
+#
+# 授时编排(无参数全启时): INS 标签最先打开, 其余标签在"授时完成门"放行后才开,
+# 让跟随主机钟的雷达/相机/毫米波不跨越 INS 的时钟步进(票 01)。可用环境变量:
+#   INS_SYNC_HOST_CLOCK=1       全启时是否下发 sync_host_clock(0=不下发,回滚旧行为)
+#   TIMESYNC_GATE=wait          授时门: wait=等待(默认) skip=跳过等待
+#   TIMESYNC_GATE_TIMEOUT_S=60  授时门超时(秒), 超时告警放行不阻塞出车
+#   TIMESYNC_GATE_THRESHOLD_MS=200  授时门收敛阈值(ms), 与 sync_step_threshold_ms 对齐
 #
 # 说明:
 #   - 全部驱动在同一个 gnome-terminal 窗口的不同标签页里, 点击标签或 Alt+1..5 切换
@@ -26,12 +33,19 @@
 set -u
 
 WS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_DIR="$WS_DIR/sensor_logs"
+mkdir -p "$LOG_DIR"
 
 CAMERA_MASK="${CAMERA_MASK:-223}"
 CAMERA_FPS_CAP="${CAMERA_FPS_CAP:-10}"
 INS_PORT="${INS_PORT:-/dev/ttysWK1}"
 INS_BAUD="${INS_BAUD:-115200}"
 CAN_MODE="${CAN_MODE:-0}"
+INS_SYNC_HOST_CLOCK="${INS_SYNC_HOST_CLOCK:-1}"
+TIMESYNC_GATE="${TIMESYNC_GATE:-wait}"
+TIMESYNC_GATE_TIMEOUT_S="${TIMESYNC_GATE_TIMEOUT_S:-60}"
+TIMESYNC_GATE_THRESHOLD_MS="${TIMESYNC_GATE_THRESHOLD_MS:-200}"
+TIMESYNC_GATE_SCRIPT="$WS_DIR/src/eqm5_ins570d/tools/timesync_gate.sh"
 
 log() { echo "[$(date '+%F %T')] $*"; }
 die() { log "ERROR: $*"; exit 1; }
@@ -92,25 +106,51 @@ already_running() { # $1=组件
 }
 
 # ------------------------------------------------------------ 各组件命令
+# 标签编号 = 全启编排的打开顺序: INS(授时) → 相机 → 激光 → 毫米波 → 底盘
 start_camera() {
     already_running camera && { log "camera 已在运行, 跳过"; return 0; }
-    keep_open "EQM5-1相机" "cd ${WS_DIR}/camera_drive && ./tztek_camera.sh ros2 ${CAMERA_MASK} ${CAMERA_FPS_CAP}"
+    keep_open "EQM5-2相机" "cd ${WS_DIR}/camera_drive && ./tztek_camera.sh ros2 ${CAMERA_MASK} ${CAMERA_FPS_CAP}"
 }
 start_lidar() {
     already_running lidar && { log "lidar 已在运行, 跳过"; return 0; }
-    keep_open "EQM5-2激光雷达" "${ROS_PRE} ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml"
+    keep_open "EQM5-3激光雷达" "${ROS_PRE} ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml"
 }
 start_radar() {
     already_running radar && { log "radar 已在运行, 跳过"; return 0; }
-    keep_open "EQM5-3毫米波雷达" "${ROS_PRE} ros2 launch eqm5_ars408 ars408.launch.py"
+    keep_open "EQM5-4毫米波雷达" "${ROS_PRE} ros2 launch eqm5_ars408 ars408.launch.py"
 }
+# 可选参数 $1: sync_host_clock 取值(true/false)。全启授时编排传入以开启步进；
+# 单独启动 ins 不传，保持节点默认(false)——单独启动用法行为不变。
 start_ins() {
     already_running ins && { log "ins 已在运行, 跳过"; return 0; }
-    keep_open "EQM5-4组合导航INS" "${ROS_PRE} ros2 launch eqm5_ins570d ins570d.launch.py serial_port:=${INS_PORT} baudrate:=${INS_BAUD}"
+    local sync_arg=""
+    if [ $# -ge 1 ] && [ -n "$1" ]; then
+        sync_arg="sync_host_clock:=$1"
+        log "授时: 本次启动下发 sync_host_clock=$1 (步进校主机钟)"
+    fi
+    # INS 输出同时上屏与落盘, 供授时门监看; 清掉上一轮旧行, 防陈旧步进记录误放行
+    : >"$LOG_DIR/ins.log"
+    keep_open "EQM5-1组合导航INS" "${ROS_PRE} set -o pipefail; ros2 launch eqm5_ins570d ins570d.launch.py serial_port:=${INS_PORT} baudrate:=${INS_BAUD} ${sync_arg} 2>&1 | tee -a ${LOG_DIR}/ins.log"
 }
 start_can() {
     already_running can && { log "can 已在运行, 跳过"; return 0; }
     keep_open "EQM5-5底盘CAN" "${ROS_PRE} ros2 launch can_board_driver can_board_driver.launch.py control_mode:=${CAN_MODE}"
+}
+
+# ------------------------------------------------- 授时完成门(全启编排用)
+# 等 INS 步进授时完成(步进记录或 δ 收敛)再放行其余标签; 超时告警放行不阻塞出车。
+# 三条路径与假收敛防护见 timesync_gate.sh 头注释; 离线测试 test_timesync_gate.sh。
+wait_timesync_gate() {
+    [ -f "$TIMESYNC_GATE_SCRIPT" ] || { log "WARN: 未找到 $TIMESYNC_GATE_SCRIPT, 跳过授时门"; return 0; }
+    local skip_flag=""
+    [ "$TIMESYNC_GATE" = "skip" ] && skip_flag="--skip"
+    log "授时门: 等待 INS 授时完成 (超时 ${TIMESYNC_GATE_TIMEOUT_S}s 告警放行; TIMESYNC_GATE=skip 可跳过; INS 标签可实时观察)"
+    # shellcheck disable=SC2086  # 空串时不应展开成参数
+    if ! bash "$TIMESYNC_GATE_SCRIPT" "$LOG_DIR/ins.log" \
+            "$TIMESYNC_GATE_TIMEOUT_S" "$TIMESYNC_GATE_THRESHOLD_MS" $skip_flag; then
+        log "WARN: 授时门脚本异常退出, 放行继续"
+    fi
+    return 0
 }
 
 stop_all() {
@@ -133,7 +173,7 @@ for arg in "$@"; do
         all)                   COMPONENTS="camera lidar radar ins can" ;;
         camera|lidar|radar|ins|can) COMPONENTS="$COMPONENTS $arg" ;;
         -h|--help)
-            sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,42p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) die "未知参数: $arg (组件: camera lidar radar ins can; 动作: start/stop)" ;;
@@ -146,9 +186,22 @@ case "$ACTION" in
     start)
         log "终端程序: $TERM_APP (DISPLAY=${DISPLAY}, 单窗口$([ "$TAB_SUPPORT" = "1" ] && echo 多标签 || echo 多窗口))"
         log "提示: 相机标签可能需要输入一次 sudo 密码; 关闭整个窗口即全部停止"
-        for c in $COMPONENTS; do
-            "start_$c"
-        done
+        if [ "$COMPONENTS" = "camera lidar radar ins can" ]; then
+            # 授时编排(票 01): INS 标签最先 → 授时门放行 → 其余标签。
+            # 完全回滚旧启动行为: INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip
+            ins_sync="false"
+            [ "$INS_SYNC_HOST_CLOCK" = "1" ] && ins_sync="true"
+            start_ins "$ins_sync"
+            wait_timesync_gate
+            for c in camera lidar radar can; do
+                "start_$c"
+            done
+        else
+            # 指定组件启动(含单独 ins): 行为与历史版本一致, 不做授时编排
+            for c in $COMPONENTS; do
+                "start_$c"
+            done
+        fi
         log "全部标签已打开(点击标签或 Alt+1..5 切换)。数据验证:"
         log "  ros2 topic hz /sensing/imu/imu_data          # ~100 Hz"
         log "  ros2 topic list | grep -c image/compressed   # 7 路相机"
