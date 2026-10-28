@@ -73,12 +73,13 @@ bash src/eqm5_ars408/selftest.sh         # ARS408 解码/CANET/消息换算自�
 ## 一键启动
 
 **方式一：单窗口多标签启动（车机桌面调试推荐）** —— 所有驱动在**同一个终端窗口**
-的 5 个标签页里（相机/激光雷达/毫米波/INS/底盘），点击标签或 `Alt+1..5` 切换；
+的 5 个标签页里（**组合导航INS/相机/激光雷达/毫米波/底盘**，授时编排下 INS 最先
+启动），点击标签或 `Alt+1..5` 切换；
 每个标签实时滚动输出、崩溃后显示退出码、相机 sudo 密码可交互输入；
 关闭整个窗口即全部停止：
 
 ```bash
-./start_all_sensors_terminals.sh               # 1 个窗口 + 5 个标签页
+./start_all_sensors_terminals.sh               # 1 个窗口 + 5 个标签页(INS先启授时→其余)
 ./start_all_sensors_terminals.sh camera lidar  # 只开指定组件（camera lidar radar ins can）
 ./start_all_sensors_terminals.sh stop          # 全部停止
 ```
@@ -100,7 +101,14 @@ CAMERA_MASK=223 ./start_all_sensors.sh          # 相机掩码，223 = 全部 7 
 INS_BAUD=230400 ./start_all_sensors.sh          # INS 波特率（默认 115200，见下文）
 CAN_MODE=0 ./start_all_sensors.sh               # 底盘模式 0 自动驾驶 / 1 纵向标定 / 2 横向标定
 LIDAR_ARGS="launch_hw:=false" ./start_all_sensors.sh  # 雷达附加 launch 参数
+# 授时编排（无参数全启时生效，详见 docs/ins570d-授时与时基统一方案.md §6）：
+INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip ./start_all_sensors.sh   # 完全回滚旧启动行为
+TIMESYNC_GATE_TIMEOUT_S=120 ./start_all_sensors.sh                # 授时门超时放宽
 ```
+
+> **授时编排**：无参数全启时 INS 最先启动，其余组件等"授时门"放行后才启动
+> （等 GPS 步进完成或 δ 收敛，默认 60s 超时告警放行不阻塞出车），
+> 让雷达/相机等跟随主机钟的传感器不跨越时钟步进。
 
 各组件日志写在 `sensor_logs/<组件名>.log`。
 
@@ -251,6 +259,11 @@ ros2 topic hz /sensing/radar/front/radar_objects   # 期望 ≈13.5 Hz（2026-10
 | `/sensing/radar/{front,rear}/radar_objects` | ARS408 毫米波（autoware RadarObjects） | 13.5 / 13.6 Hz ×2 |
 | `/sensing/radar/{front,rear}/sensorradar` | ARS408 毫米波（原厂格式） | 13.5 / 13.6 Hz ×2 |
 | `/controllon` `/controllat`（订阅） | 上位机 | — |
+
+**时间戳/时基**：IMU/GNSS 为 GPS 时基（INS570D 协议时间），其余传感器跟随
+Jetson 主机钟（由 INS GPS 步进授时）。全车时基继承关系、参数一览、回滚方式
+见 `docs/ins570d-授时与时基统一方案.md` §6；录包后一键 δ 报告：
+`python3 src/eqm5_ins570d/tools/timesync_report.py <录包目录>`。
 
 ## 录包
 

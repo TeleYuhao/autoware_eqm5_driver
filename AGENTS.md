@@ -63,6 +63,19 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   后台启动前先 `sudo -v` 缓存凭据
 - `camera_drive/demo` 的 frame_id 修复、camera_info 补齐等定制记录在
   `camera_drive/camera_drive_ros2_修改说明.md`
+- **授时编排**（时基权威见 `docs/ins570d-授时与时基统一方案.md` §6）：无参数
+  全启时 INS 最先启动、授时门放行后其余组件才启动；跳过/回滚用
+  `INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip`。单测在
+  `src/eqm5_ins570d/tools/test_*.sh`，改门逻辑必跑
+- **雷达设备时间勿开**：4 个 Vanjee yaml 的 `use_sensor_time` 默认 false；
+  是否可切等 D1 判定（工具 `nebula_vanjee/tools/lidar_clock_verdict.py`，
+  票 `.scratch/timesync/issues/02-*.md`），未同步时打开会把自由晶振漂移带进戳
+- **相机时间戳补偿**：`CAMERA_STAMP_OFFSET_NS` 环境变量（默认不设=0）；
+  标定工具 `camera_drive/tools/calib_camera_latency.py`，参考值与未竟上车项在
+  票 03；重编仅 aarch64（含此改动的 `ros2_demo` 上车后需重编验证）
+- **录包 δ 报告**：`python3 src/eqm5_ins570d/tools/timesync_report.py <包目录>`
+  一键出全传感器对齐报告（lidar/相机/毫米波 vs IMU + 漂移率）；旧
+  `timesync_check.py` 仅 lidar−IMU 快检，口径一致
 - 硬件接口约定：雷达网段 192.168.10.0/24（主机 `eno1`=192.168.10.88，UDP 端口
   2001/3001/4001/5001）；INS 串口 `/dev/ttysWK1`；底盘 `can0`@500 kbit/s；
   相机 `/dev/video*`

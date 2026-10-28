@@ -190,3 +190,66 @@ timeout -s INT 60 ros2 bag record -o /tmp/timesync_check \
 - `test/selftest.cpp`：T9 GPS 时间换算（140 项全过）
 - `launch/ins570d.launch.py`：`use_gps_time` / `sync_host_clock` 启动参数
 - 验证：humble 容器 colcon 构建通过；PTY 全链路 437 帧四话题通过
+
+## 6. 全车时基总览（传感器级对齐，授时 spec 收尾章）
+
+> 一处说清：时间从哪来、谁跟谁对齐、出问题怎么回滚。
+> 实测数字的溯源票在 `.scratch/timesync/issues/`。
+
+### 6.1 时源与继承链
+
+**唯一绝对时源：INS570D 的协议 GPS 时间**（μs 级，换算 UTC 减 18s 跳秒）。
+
+```
+INS570D GPS ──(INS 消息打戳, use_gps_time)──> IMU/fix/twist/heading 话题
+     │
+     └─(sync_host_clock 步进, 阈值 200ms)──> Jetson 主机钟
+              ├─ 4×Vanjee 点云: UDP 收包时刻（主机钟）
+              │    └─ 可选设备时间: use_sensor_time（等 D1 判定，默认 false）
+              ├─ 7×GMSL 相机: 设备采集时刻（主机钟）──可选取;
+              │    └─ 常数补偿 CAMERA_STAMP_OFFSET_NS（默认 0）
+              ├─ 2×ARS408: now()（主机钟，帧到达时刻）
+              ├─ 底盘 CAN: now()（主机钟，不动）
+              └─ mcap 录包: 收包时刻（主机钟）
+```
+
+启动编排保证不跨步进：两个一键启动脚本无参数全启时 **INS 最先启动 → 授时门
+放行 → 其余组件**（`src/eqm5_ins570d/tools/timesync_gate.sh`，stepped/converged/
+timeout 三路径 + `--skip`）。terminals 版 INS 为 1 号标签，输出 tee 到
+`sensor_logs/ins.log` 供门监看。
+
+### 6.2 参数与开关一览（默认值 = 上线行为）
+
+| 参数/开关 | 默认 | 作用 | 回滚方式 |
+|---|---|---|---|
+| `use_gps_time` | `true` | INS 消息用 GPS 时间打戳 | launch `use_gps_time:=false` |
+| `sync_host_clock` | `false`（全启时启动脚本下发 `true`） | GPS 步进校主机钟 | `INS_SYNC_HOST_CLOCK=0` |
+| `sync_step_threshold_ms` | `200` | 步进阈值 | — |
+| `INS_SYNC_HOST_CLOCK` | `1` | 全启是否下发 sync_host_clock | `=0` |
+| `TIMESYNC_GATE` | `wait` | 授时门（wait/skip） | `=skip` |
+| `TIMESYNC_GATE_TIMEOUT_S` | `60` | 门超时告警放行 | — |
+| `TIMESYNC_GATE_THRESHOLD_MS` | `200` | 门收敛阈值 | — |
+| `use_sensor_time`（雷达×4 yaml） | `false` | 雷达用包内设备时间 | 保持 false（D1 未判前勿动） |
+| `CAMERA_STAMP_OFFSET_NS`（环境变量） | 未设(=0) | 相机戳整体平移(纳秒) | unset |
+| chrony | **建议 disable**（D2 待上车确认） | 公网 NTP 与步进共存策略 | `systemctl enable --now chrony` |
+| setcap CAP_SYS_TIME | **待部署**（D3 待上车确认） | 非 root 步进权限 | — |
+
+### 6.3 验证工具与基线
+
+| 工具 | 用途 | 基线/结果 |
+|---|---|---|
+| 链路统计行（ins.log 每 5s） | `gps_stamp_fallback=0`、`gps_host_offset`、`sync_steps` | 常驻健康检查 |
+| `tools/timesync_check.py` | lidar−IMU 快检 | 2026-10-26 实车：mean≈5ms/max≈10ms/无漂移 |
+| `tools/timesync_report.py` | 全传感器单页 δ 报告（票 04） | 待授时后 ≥10min 录包定基线 |
+| `camera_drive/tools/calib_camera_latency.py` | 相机延迟标定（票 03） | 10-22 包参考值见票 03（01/03/04/05≈−25ms 簇；**未采用**） |
+| `nebula_vanjee/tools/lidar_clock_verdict.py` | D1 雷达时钟源判定（票 02） | **待上车抓包**，结论回填票 02 |
+| `tools/timesync_gate.sh` + `test_*.sh` | 门离线测试（票 01） | 8+18 用例全过 |
+
+### 6.4 待上车确认项（当前阻塞最终基线）
+
+1. **D1** 雷达时钟源（票 02，抓包 → 判定 → 决定 use_sensor_time）；
+2. **D2** chrony 停用（本手册第 0 步附，推荐 disable）；
+3. **D3** setcap CAP_SYS_TIME 部署并重编后复查；
+4. 授时后录 ≥10min 全传感器包 → `timesync_report.py` 出验收基线（spec 验收②③）
+   → 回填本节与 spec；
+5. CAN 进入/退出自动流程复验（与授时同场做，安全员在位）。
