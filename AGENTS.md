@@ -45,8 +45,12 @@ source install/setup.bash
 
 `can_board_driver` 以 10ms 周期向 VCU 发真实控制帧：0x301（油门/制动/档位/EPB）、
 0x302（转向）、0x303（灯/雨刮）。实车调试必须有安全员随时接管；指令看门狗
-500ms（`CMD_FRESH_MS`）超时即释放执行器（No_Request）；BCM1 MainSwitch==1
-才进入自动模式。改这块代码时对字节布局的任何改动都要先过 selftest。
+500ms（`CMD_FRESH_MS`）超时即释放执行器（No_Request）。进出自动模式为**瞬时
+按钮事件**（2026-10 实车验证，模式由底盘锁存）：按下 BCM1 MainSwitch 进入；
+踩刹车（VCU2 BrakePedalSt）/ CDS1 任一通道接管 Active / 按下 CancelSwitch 退出。
+节点启动即"愿意自动"（发帧由看门狗把关）——上位机一发布有效指令就会发帧，
+不要再假设"没按按钮就不动"。改这块代码时对字节布局的任何改动都要先过
+selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）。
 
 ## 已知坑
 

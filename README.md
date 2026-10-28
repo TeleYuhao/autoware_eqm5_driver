@@ -200,7 +200,10 @@ ros2 launch can_board_driver can_board_driver.launch.py control_mode:=1  # 纵�
 - 解析 VCU1/VCU2/ABS1/ESC1/CDS1/BCM1/GW1（0x3Ax）反馈，10 Hz 发布 `/actuator`
 - 订阅上位机 `/controllon`、`/controllat` 指令，10ms 周期发送 ACU 0x301/0x302/0x303
 - 指令看门狗 500ms：超时未收到有效指令即释放执行器（No_Request）
-- BCM1 MainSwitch==1 时进入自动模式
+- 自动模式进出为瞬时按钮事件（模式由底盘锁存）：按下 BCM1 MainSwitch 进入；
+  踩刹车 / CDS1 任一通道接管 Active / 按下 CancelSwitch 退出。节点启动即"愿意
+  自动"，上位机发布有效指令后即开始发帧（由 500ms 看门狗把关）
+- `rx_only:=true` 只解析反馈不发控制帧（与原版驱动并跑对比用）
 
 ```bash
 ros2 topic hz /actuator            # 期望 10 Hz 底盘反馈

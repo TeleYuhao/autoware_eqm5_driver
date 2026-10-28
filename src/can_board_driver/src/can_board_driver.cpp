@@ -13,9 +13,15 @@
 //
 // 反馈解析复用本包 chassis_driver 中与 2026-03 构建一致的 03Ax 解析器；
 // 0x301 编码器已按协议修正（制动压力 bit38，见 command_0301.cpp）。
+//
+// 2026-10-26/28 实车修正（并跑原版驱动比对验证，见 vehicle_test_driver 会话）：
+//   - MainSwitch/Cancel 为瞬时按钮、模式由底盘锁存，"MainSwitch==1 置自动"的
+//     逐帧跟随语义作废（松开即退出 + 底盘未激活时网关屏蔽致自举死锁）；
+//   - 线控状态判定加入 CDS1 状态机过渡态；补齐 Actuator.acc/soc/door。
 
 #include "can_board_driver.h"
 #include "csignal"
+#include <algorithm>
 
 #include "chassis_driver/command_0301.h"
 #include "chassis_driver/command_0302.h"
@@ -44,7 +50,9 @@
 
 bool is_run;
 
-CanBoardDriver::CanBoardDriver(rclcpp::Node::SharedPtr nh): m_control_take_over_flag(1)
+CanBoardDriver::CanBoardDriver(rclcpp::Node::SharedPtr nh): m_control_take_over_flag(0)
+// 初始 0（愿意自动）：否则从未按过 MainSwitch 前永远不发帧，自举死锁。
+// 进入自动由 cmd_fresh 把关；踩刹车/Cancel/CDS1 接管随时可置 1。
 {
     m_node = nh;
     nh->declare_parameter<bool>("radar_calibration_mode", false);
@@ -57,7 +65,12 @@ CanBoardDriver::CanBoardDriver(rclcpp::Node::SharedPtr nh): m_control_take_over_
     nh->declare_parameter<int>("control_mode", 0);
     m_control_mode = nh->get_parameter("control_mode").as_int();
 
-    std::cout << "m_control_mode:" << m_control_mode << "      m_cancom:" << m_cancom << std::endl;
+    // rx_only: true=只解析反馈不发送任何控制帧(与原版驱动并跑对比用)
+    nh->declare_parameter<bool>("rx_only", false);
+    m_rx_only = nh->get_parameter("rx_only").as_bool();
+
+    std::cout << "m_control_mode:" << m_control_mode << "      m_cancom:" << m_cancom
+              << "      rx_only:" << (m_rx_only ? "true(只听不发)" : "false") << std::endl;
 
     // 订阅上位机纵向/横向指令
     sub_controllon = nh->create_subscription<common_msgs_humble::msg::Controllon>
@@ -139,12 +152,16 @@ ssize_t CanBoardDriver::SendCanTxMsg(const uint8_t channel, const uint16_t id,
 
 
 // 反馈帧解析 + 使能状态机
-// 使能（进入自动驾驶）：BCM1 MainSwitch(0x3AD bit40)==1
-// 接管（退出自动驾驶，永久）：
+// MainSwitch/Cancel 均为瞬时按钮（2026-10-26 实测：模式由底盘锁存，松开后
+// byte5 回 0），因此进入/退出都是事件驱动而非逐帧跟随：
+//   进入自动驾驶：BCM1 MainSwitch(0x3AD bit40) 按下（同时证明底盘已激活，
+//     未激活前网关屏蔽该位恒 0）；初始即"愿意自动"（take_over=0），发帧由
+//     cmd_fresh 看门狗把关（上位机指令 500ms 内有效）。
+//   退出自动驾驶（永久，直到再次按下 MainSwitch）：
 //   - VCU2 BrakePedalSt(0x3A2)==1（踩制动踏板，协议 5.6）
 //   - CDS1(0x3AC) 转向/驾驶/制动/档位任一 TakeOverSt==2(Active)
 //     （==1 TempActive 为临时接管——油门接管，由 VCU 自行恢复，不退出）
-//   - MainSwitch==0（线控总开关断开）
+//   - BCM1 CancelSwitch(0x3AD) 按下
 void CanBoardDriver::parse_channel_chassis(unsigned char *data, int p_msgID, int p_len, uint8_t channel)
 {
     (void)p_len;
@@ -206,6 +223,9 @@ void CanBoardDriver::parse_channel_chassis(unsigned char *data, int p_msgID, int
         {
             static drivers::canbus::chassis::Command_ESC1_03AA esc1;
             m_msg_actuator.accx = esc1.acceleration_x(data, 8);
+            // acc：ESC1 加速度Y轴原始码（raw=(物理值+20)/0.01），与原版二进制对齐
+            //（并跑实测原版 2008~2016 ↔ 物理约0.13m/s²）
+            m_msg_actuator.acc = static_cast<int32_t>(esc1.acceleration_y(data, 8) * 100.0 + 2000.0);
             m_msg_actuator.yaw = static_cast<int32_t>(esc1.yaw_rate(data, 8));
             break;
         }
@@ -222,13 +242,18 @@ void CanBoardDriver::parse_channel_chassis(unsigned char *data, int p_msgID, int
                 static_cast<int>(cds1.gearing_failure_sts(data, 8));
             m_msg_actuator.error = faultStatus;
 
-            // 线控状态：任一通道 AutoControlSt==Active(1) 即认为线控打开
+            // 线控状态：任一通道 AutoControlSt 非 Inactive，或任一状态机>1（1=待命）
+            // （2026-10-16 实测：激活过程状态机走 3/5/6/15，瞬时可能 AutoControlSt 仍为0）
             uint8_t wire = 0;
             wire |= (cds1.steering_auto_control_sts(data, 8) == AC::_steering_auto_control_sts_Active);
             wire |= (cds1.driving_auto_control_sts(data, 8) != AC::_driving_auto_control_sts_Inactive) << 1;
             wire |= (cds1.braking_auto_control_sts(data, 8) == AC::_braking_auto_control_sts_Active) << 2;
             wire |= (cds1.gearing_auto_control_sts(data, 8) == AC::_gearing_auto_control_sts_Active) << 3;
-            m_msg_actuator.wirecontrolstatus = (wire != 0) ? 1 : 0;
+            int sm_max = std::max({cds1.steering_state_machine(data, 8),
+                                   cds1.driving_state_machine(data, 8),
+                                   cds1.braking_state_machine(data, 8),
+                                   cds1.gearing_state_machine(data, 8)});
+            m_msg_actuator.wirecontrolstatus = (wire != 0 || sm_max > 1) ? 1 : 0;
 
             // 任一通道接管状态 Active(2) => 永久接管；TempActive(1) 为临时接管，VCU 自行恢复
             bool permanent_takeover =
@@ -260,19 +285,42 @@ void CanBoardDriver::parse_channel_chassis(unsigned char *data, int p_msgID, int
             beam_lights |= (bcm1.position_light_sts(data, 8) == BC::_light_sts_On) ? 0x04 : 0;
             m_msg_actuator.lights = beam_lights;
 
-            // MainSwitch：1 = 线控总开关闭合 -> 允许自动驾驶；0 = 断开 -> 人工
+            // door：bit0=主驾门开，bit1=机盖开（DBC 仅装载这两个门状态位，
+            // 其余门位在 EQM5CO_20260115 DBC 中未定义，实测恒 0，不读）
+            uint8_t door_st = 0;
+            door_st |= (bcm1.driver_door_sts(data, 8) == BC::_door_state_Open) ? 0x01 : 0;
+            door_st |= (bcm1.engine_hood_sts(data, 8) == BC::_door_state_Open) ? 0x02 : 0;
+            m_msg_actuator.door = door_st;
+
+            // MainSwitch/CancelSwitch 均为瞬时按钮（2026-10-26 线控激活态实测：
+            // 模式由底盘锁存，松开后 byte5 回 0，不能把"松开"当退出）。
+            //   MainSwitch 按下 = 进入/恢复自动（同时证明底盘已激活）
+            //   Cancel   按下 = 请求退出；踩刹车 / CDS1 接管 = 强制退出（见各自 case）
+            // 激活前 MainSwitch 恒 0（网关屏蔽），进入只看 cmd_fresh —— 自举
             BC::SwitchState ms = bcm1.main_switch(data, 8);
+            BC::SwitchState cancel = bcm1.cancel_switch(data, 8);
             {
                 std::lock_guard<std::mutex> lk(m_mutex_take_over_flag);
-                m_control_take_over_flag = (ms == BC::_switch_sts_Active) ? 0 : 1;
+                if (ms == BC::_switch_sts_Active)
+                {
+                    m_mainswitch_ever_active = true;
+                    m_control_take_over_flag = 0;
+                }
+                if (cancel == BC::_switch_sts_Active)
+                {
+                    m_control_take_over_flag = 1;
+                }
             }
             publish_now = true;
             break;
         }
-        case drivers::canbus::chassis::Command_GW1_03AE::ID:  // 0x3AE 里程/油量
+        case drivers::canbus::chassis::Command_GW1_03AE::ID:  // 0x3AE 里程/电量
         {
             static drivers::canbus::chassis::Command_GW1_03AE gw1;
             m_msg_actuator.mil = static_cast<int32_t>(gw1.odometer_value(data, 8));  // km
+            // 实车为纯电车：协议按燃油车写的 GW1_FuelValue(油量 L)实为 SOC%
+            //（2026-10-16 实车核对：byte1=41 时仪表显示电量 41%）
+            m_msg_actuator.soc = static_cast<float>(gw1.fuel_value(data, 8));
             break;
         }
         default:
@@ -323,9 +371,18 @@ void CanBoardDriver::ProcSendingCanMsg()
     uint32_t counter = 0;
     int take_over;
 
+    // rx_only 时仅旁听：不向总线发送任何控制帧
+    auto tx = [this](uint16_t id, const uint8_t* data) {
+        if (!m_rx_only)
+        {
+            SendCanTxMsg(0, id, drivers::canbus::chassis::CAN_DATA_LENGTH, data);
+        }
+    };
+
 /*
-线控进入顺序（协议 5.5）：松手刹 + 档位 N/D + BCM1 MainSwitch 闭合（车内银钮/拨杆动作）。
-本节点以 MainSwitch==1 作为自动模式标志；制动踏板/CDS1 接管状态负责退出。
+线控进入顺序（协议 5.5）：松手闸 + 档位 N/D + 按下 BCM1 MainSwitch（车内银钮/拨杆动作）。
+MainSwitch/Cancel 为瞬时按钮、模式由底盘锁存：take_over=0（自动）期间持续发帧，
+退出途径见 parse_channel_chassis 注释（踩刹车/CDS1 接管/Cancel）。
 发送侧油门最后生效：有制动请求时油门清零（沿用旧版策略）。
 */
     while (rclcpp::ok())
@@ -387,8 +444,7 @@ void CanBoardDriver::ProcSendingCanMsg()
                 ->brake_deceleration_request(brake)
                 ->live_counter(counter);
             acu1.UpdateData(buff);
-            SendCanTxMsg(0, drivers::canbus::chassis::Command_ACU1_0301::ID,
-                         drivers::canbus::chassis::CAN_DATA_LENGTH, buff);
+            tx(drivers::canbus::chassis::Command_ACU1_0301::ID, buff);
 
             // ---- ACU2 0x302 转向 ----
             if (m_control_mode != 1)  // 非"纵向标定"时控转向
@@ -408,8 +464,7 @@ void CanBoardDriver::ProcSendingCanMsg()
                     ->live_counter(counter);
             }
             acu2.UpdateData(buff);
-            SendCanTxMsg(0, drivers::canbus::chassis::Command_ACU2_0302::ID,
-                         drivers::canbus::chassis::CAN_DATA_LENGTH, buff);
+            tx(drivers::canbus::chassis::Command_ACU2_0302::ID, buff);
 
             // ---- ACU3 0x303 灯光 ----
             // controllat.lights：0 Off / 1 左转 / 2 右转
@@ -429,8 +484,7 @@ void CanBoardDriver::ProcSendingCanMsg()
             acu3.steering_lamp_request(steer_lamp)
                 ->live_counter(counter);
             acu3.UpdateData(buff);
-            SendCanTxMsg(0, drivers::canbus::chassis::Command_ACU3_0303::ID,
-                         drivers::canbus::chassis::CAN_DATA_LENGTH, buff);
+            tx(drivers::canbus::chassis::Command_ACU3_0303::ID, buff);
         }
         else  // 手动模式或指令失效：全部 No_Request 释放执行器
         {
@@ -440,21 +494,18 @@ void CanBoardDriver::ProcSendingCanMsg()
                 ->epb_request(drivers::canbus::chassis::Command_ACU1_0301::epb_request_No_Request)
                 ->live_counter(counter);
             acu1.UpdateData(buff);
-            SendCanTxMsg(0, drivers::canbus::chassis::Command_ACU1_0301::ID,
-                         drivers::canbus::chassis::CAN_DATA_LENGTH, buff);
+            tx(drivers::canbus::chassis::Command_ACU1_0301::ID, buff);
 
             acu2.steering_control_state(
                     drivers::canbus::chassis::Command_ACU2_0302::_steering_control_state_No_Request)
                 ->live_counter(counter);
             acu2.UpdateData(buff);
-            SendCanTxMsg(0, drivers::canbus::chassis::Command_ACU2_0302::ID,
-                         drivers::canbus::chassis::CAN_DATA_LENGTH, buff);
+            tx(drivers::canbus::chassis::Command_ACU2_0302::ID, buff);
 
             acu3.steering_lamp_request(drivers::canbus::chassis::Command_ACU3_0303::__steering_lamp_request_Off)
                 ->live_counter(counter);
             acu3.UpdateData(buff);
-            SendCanTxMsg(0, drivers::canbus::chassis::Command_ACU3_0303::ID,
-                         drivers::canbus::chassis::CAN_DATA_LENGTH, buff);
+            tx(drivers::canbus::chassis::Command_ACU3_0303::ID, buff);
         }
 
         acu1.Reset();

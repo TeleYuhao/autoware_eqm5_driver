@@ -59,6 +59,8 @@ private:
 
     bool radar_calibration_mode_ = false;
     int m_control_mode = 0;
+    // 只听不发：与原版驱动并跑对比时用，避免双发 0x301/302/303 冲突
+    bool m_rx_only = false;
 
     //chassis part
 #ifdef ROS2_FOUND
@@ -81,6 +83,8 @@ private:
 
 
     int m_control_take_over_flag; //0 system not taken over, in auto mode; 1 system taken over, in manual mode
+    // 底盘未激活时网关屏蔽 BCM1_MainSwitch（恒0），首次见到=1 说明底盘已激活（自举完成）
+    bool m_mainswitch_ever_active = false;
 
     //hongqi
     CanbusDevice *m_canbus = nullptr;
