@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<launch>
+  <!-- EQM5 vehicle interface: Autoware <-> CAN board chain.
+
+       台架单测入口。实车权威入口是 eqm5_vehicle_launch 的
+       vehicle_interface.launch.xml（rx_only 安全门与 M3 切换流程见 ADR-0003）。
+       Launch order:
+         1. can_board_driver_node  (Wanji CAN board, actuator/controllon/controllat)
+         2. eqm5_vehicle_interface (this) -->
+
+  <arg name="launch_can_driver" default="true"/>
+  <arg name="cancom" default="can0"/>
+  <arg name="control_mode" default="0" description="0-Autonomous 1-LonCalib 2-LatCalib"/>
+  <!-- 与集成 launch 同款安全门：默认只收反馈不发控制帧（ADR-0003，M1/M2 语义） -->
+  <arg name="rx_only" default="true"/>
+
+  <group>
+    <!-- Wanji CAN board driver -->
+    <node if="$(var launch_can_driver)" pkg="can_board_driver" exec="can_board_driver_node"
+          name="can_board_driver_node" output="screen">
+      <param name="cancom" value="$(var cancom)"/>
+      <param name="control_mode" value="$(var control_mode)"/>
+      <param name="rx_only" value="$(var rx_only)"/>
+    </node>
+
+    <!-- Autoware interface adapter -->
+    <node pkg="eqm5_vehicle_interface" exec="vehicle_interface_node"
+          name="eqm5_vehicle_interface" output="screen">
+      <param name="ctrl_timeout_sec" value="0.5"/>
+      <param name="steering_sign" value="-1.0"/>
+      <param name="max_steer_wheel_deg" value="470.0"/>
+      <param name="max_pedal_accel_mps2" value="2.5"/>
+      <param name="brake_bias" value="1.0"/>
+    </node>
+  </group>
+</launch>

@@ -12,6 +12,7 @@ NVIDIA Jetson（aarch64，JetPack 6 / R36）。所有数据按 Autoware 规范�
 | `src/nebula_vanjee/` | 4×Vanjee 雷达（760 前/后、750 左/右），以太网 UDP，总 launch `vanjee_eqm5_all.launch.xml`，每台参数在 `nebula_vanjee/config/*.param.yaml` | colcon 多包（nebula_vanjee + vanjee_common/decoders/hw_interfaces） |
 | `src/eqm5_ins570d/` | INS570D 组合导航，串口 `/dev/ttysWK1`，BDDB0B 私有二进制协议 | colcon 包；协议核心纯 C++17 无 ROS |
 | `src/can_board_driver/` | 线控底盘 CAN（SocketCAN `can0`），0x3Ax 反馈解析 + 0x30x 控制编码 | colcon 包；报文类在 `chassis_driver/command_<hexid>.{h,cpp}`（每报文一文件） |
+| `src/eqm5_vehicle_interface/` | Autoware 车辆接口桥接层：`/control/command/*` ↔ `controllon`/`controllat`、`actuator` → `/vehicle/status/*`；档位/踏板/转向映射参数化 | colcon 包；**仓库内唯一依赖 Autoware 消息层的包**（构建需源 Autoware 层，见编译节） |
 | `src/ars408_driver/` | Continental ARS408 前/后毫米波（官方驱动 pe_ars408_ros，can1，id_base 0x600/0x610 分址） | vendored 官方驱动 + 本地补丁（见包 README 改动清单） |
 | `src/common_msgs_humble/` | 自定义消息（Controllon/Controllat/Actuator 等） | 消息包，新增 msg 放这里 |
 | `camera_drive/` | 7 路 GMSL 相机（TZTEK 厂家 SDK） | **非 ROS/colcon 包**，SDK 预编译；入口 `tztek_camera.sh` |
@@ -30,6 +31,10 @@ source install/setup.bash
   - `bash src/can_board_driver/selftest.sh` — 0x301 编码 + 0x303 保留位守卫
   - `bash src/eqm5_ins570d/selftest.sh` — INS 解析 136 项断言，退出码即结果
 - INS 无硬件全链路验证：`python3 src/eqm5_ins570d/tools/pty_loopback_test.py`（PTY 虚拟串口）
+- `eqm5_vehicle_interface` 构建需 Autoware 消息层：X1 `source /opt/autoware/setup.bash`
+  后整仓可建；开发机先挂 `~/Code/Autoware_tools/autoware_msgs_prebuilt` 预编译层
+  （AMENT_PREFIX_PATH + CMAKE_PREFIX_PATH），纯传感器环境
+  `--packages-skip eqm5_vehicle_interface`
 - 只有 nebula_vanjee 接了 colcon test（ament gtest），其余包以上述 selftest 脚本为测试手段
 - 相机重编仅限 aarch64 车机：`cd camera_drive/demo && ./build.sh 4` → 产出 `demo/ros2_demo`
 
@@ -41,6 +46,10 @@ source install/setup.bash
 - CAN 报文编解码一律走 `chassis_driver/command_<hexid>.{h,cpp}` 的
   `UpdateData/Reset` 模式，节点层不直接拼字节
 - 自定义话题类型统一用 `common_msgs_humble`，不要在驱动包内另建 msg
+- Autoware 语义映射（档位枚举、踏板↔加速度、方向盘↔轮胎角、灯光位）一律放
+  `eqm5_vehicle_interface` 桥接层，`can_board_driver` 保持厂商协议语义不动
+  （ADR-0003）；桥接层 launch 默认 `rx_only:=true`，实车权威入口在
+  `eqm5_vehicle_launch` 的 `vehicle_interface.launch.xml`
 
 ## ⚠️ 安全（实车相关）
 
@@ -94,6 +103,7 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
 
 - 根 `README.md` — 硬件配置表、全部话题/频率速查、常见问题排查
 - `src/eqm5_ins570d/README.md` — BDDB0B 协议字段表、63/88B 帧判定差异说明
+- `src/eqm5_vehicle_interface/README.md` — 桥接层数据流、双层看门狗、M3 前上车验收清单与待补项
 - `camera_drive/camera_drive_ros2_修改说明.md` — 相机话题名/frame_id/camera_info 定制与遗留问题
 
 ## Agent skills

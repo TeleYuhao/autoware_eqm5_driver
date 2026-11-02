@@ -24,6 +24,7 @@ official_driver/
 │   ├── nebula_vanjee/      # 4×Vanjee 激光雷达驱动（基于 Autoware nebula 框架）
 │   ├── eqm5_ins570d/       # INS570D 组合导航 rclcpp 驱动（BDDB0B 私有协议解析）
 │   ├── can_board_driver/   # 线控底盘 CAN 驱动（03Ax 反馈解析 + 0x30x 控制编码）
+│   ├── eqm5_vehicle_interface/ # Autoware 车辆接口桥接层（control_cmd/status ↔ controllon/controllat/actuator）
 │   ├── ars408_driver/      # ARS408 前/后毫米波雷达（官方驱动 tier4/ars408_driver + id_base 分址补丁）
 │   ├── common_msgs_humble/ # 自定义消息（Controllon/Controllat/Actuator 等）
 │   ├── radar_msgs_humble/  # 万集风格雷达消息（Sensorradar，旧驱动遗留，供旧录包回放）
@@ -61,6 +62,12 @@ source install/setup.bash
 # 如需重编（仅 aarch64 车机）：
 cd camera_drive/demo && ./build.sh 4    # 产出 demo/ros2_demo
 ```
+
+> `eqm5_vehicle_interface` 是仓库内唯一依赖 Autoware 消息层
+> （`autoware_control_msgs`/`autoware_vehicle_msgs`）的包：X1 上先
+> `source /opt/autoware/setup.bash` 再整仓构建；开发机需先挂
+> `~/Code/Autoware_tools/autoware_msgs_prebuilt` 预编译层，纯传感器环境可
+> `--packages-skip eqm5_vehicle_interface`，详见包内 README。
 
 编译前可先跑两个无 ROS 依赖的协议自检（可选）：
 
@@ -244,6 +251,23 @@ ros2 topic hz /sensing/radar/front/objects   # 期望 ≈13.5 Hz（参考旧驱�
 > 先收 0x201 才发布）；只收 0x601-0x609 cluster 的话需发 0x200 切回 object
 > 输出；`radar_front/rear_link` 外参 TF（后向 yaw≈-175.5°，与前向约定一致）。
 
+### 6. Autoware 车辆接口桥接（eqm5_vehicle_interface）
+
+```bash
+source install/setup.bash
+ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测，默认 rx_only:=true
+```
+
+- 订阅 Autoware 指令（`/control/command/control_cmd`、`gear_cmd`、
+  `turn_indicators_cmd`、`hazard_lights_cmd`、`emergency_cmd`），译成
+  `/controllon`、`/controllat` 发给 can_board_driver
+- 订阅 `/actuator`，发布 `/vehicle/status/{velocity,steering,gear}_status`
+- 双层看门狗：桥接 0.5 s（Autoware 静默 → `isvalid=0` 零值指令）+ 驱动 500 ms
+- **实车权威入口是 `eqm5_vehicle_launch` 的 `vehicle_interface.launch.xml`**
+  （rx_only 安全门、M3 切换流程见 ADR-0003），本包 launch 仅台架用
+- M3 前待补：`/vehicle/status/control_mode` 发布与 engage 接线（票 09）、
+  灯光状态回读；上车标定清单见包内 README
+
 ## 数据话题速查
 
 | 话题 | 来源 | 频率（2026-10-22 全系统实测） |
@@ -256,6 +280,7 @@ ros2 topic hz /sensing/radar/front/objects   # 期望 ≈13.5 Hz（参考旧驱�
 | `/sensing/imu/twist` | INS570D | ~100 Hz |
 | `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7 | 限流值（脚本默认 10 Hz），不限流 ~30 Hz |
 | `/actuator` | 底盘 CAN 反馈 | 9.9 Hz |
+| `/vehicle/status/{velocity,steering,gear}_status` | eqm5_vehicle_interface（/actuator 译出） | 10 Hz（随 /actuator） |
 | `/sensing/radar/{front,rear}/objects` | ARS408 毫米波（radar_msgs/RadarTracks，官方驱动） | ~13.5 Hz ×2（官方驱动上车后复测） |
 | `/controllon` `/controllat`（订阅） | 上位机 | — |
 

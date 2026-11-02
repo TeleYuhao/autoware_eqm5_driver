@@ -1,0 +1,7 @@
+/**:
+  ros__parameters:
+    ctrl_timeout_sec: 0.5        # zero-command watchdog period [s]
+    steering_sign: -1.0          # verify on vehicle: positive tire angle -> wheel sign
+    max_steer_wheel_deg: 470.0   # steering wheel physical limit [deg]
+    max_pedal_accel_mps2: 2.5    # accel mapped to 100% pedal [m/s^2]
+    brake_bias: 1.0              # brake pedal scaling vs accel pedal
