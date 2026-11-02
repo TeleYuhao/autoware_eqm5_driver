@@ -10,7 +10,10 @@
          ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml
          ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml launch_hw:=false
          最小版构建的车机加: wrapper_exec:=vanjee_ros_wrapper_minimal
-       单独调一台时用单雷达 launch（vanjee_launch_all_hw.xml）更方便看日志。 -->
+       单独调一台时用单雷达 launch（vanjee_launch_all_hw.xml）更方便看日志。
+       注意 namespace 必须写绝对路径（/sensing/lidar/...）：2026-11-02 实测，
+       相对写法在 autoware 栈内启动时会被顶层 sensing 组件的 push-ros-namespace
+       再叠一层，话题落到 /sensing/sensing/lidar/...，预处理链（绝对话题名）收不到。 -->
 
   <arg name="launch_hw" default="true"/>
   <arg name="wrapper_exec" default="vanjee_ros_wrapper_node"
@@ -18,7 +21,7 @@
 
   <!-- 760 前 -->
   <group>
-    <push_ros_namespace namespace="sensing/lidar/front"/>
+    <push_ros_namespace namespace="/sensing/lidar/front"/>
     <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_front" output="screen">
       <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee760_front.param.yaml" allow_substs="true"/>
       <param name="launch_hw" value="$(var launch_hw)"/>
@@ -29,7 +32,7 @@
 
   <!-- 760 后 -->
   <group>
-    <push_ros_namespace namespace="sensing/lidar/rear"/>
+    <push_ros_namespace namespace="/sensing/lidar/rear"/>
     <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_rear" output="screen">
       <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee760_rear.param.yaml" allow_substs="true"/>
       <param name="launch_hw" value="$(var launch_hw)"/>
@@ -40,7 +43,7 @@
 
   <!-- 750 左 -->
   <group>
-    <push_ros_namespace namespace="sensing/lidar/left"/>
+    <push_ros_namespace namespace="/sensing/lidar/left"/>
     <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_left" output="screen">
       <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee750_left.param.yaml" allow_substs="true"/>
       <param name="launch_hw" value="$(var launch_hw)"/>
@@ -51,7 +54,7 @@
 
   <!-- 750 右 -->
   <group>
-    <push_ros_namespace namespace="sensing/lidar/right"/>
+    <push_ros_namespace namespace="/sensing/lidar/right"/>
     <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_right" output="screen">
       <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee750_right.param.yaml" allow_substs="true"/>
       <param name="launch_hw" value="$(var launch_hw)"/>
