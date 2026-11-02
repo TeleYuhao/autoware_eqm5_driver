@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>eqm5_sensors_bringup</name>
+  <version>1.0.0</version>
+  <description>EQM5 全传感器一键挂起(除相机): 4x Vanjee LiDAR + 2x ARS408 + INS570D 组合 launch</description>
+  <maintainer email="yuhao@wut.edu.cn">yuhao</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>nebula_vanjee</exec_depend>
+  <exec_depend>pe_ars408_ros</exec_depend>
+  <exec_depend>eqm5_ins570d</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -1,0 +1,48 @@
+<?xml version="1.0"?>
+<!--
+  EQM5 全传感器一键挂起(除相机): 4x Vanjee LiDAR + 2x ARS408 毫米波 + INS570D。
+
+  用法(容器内):
+      ros2 launch eqm5_sensors_bringup sensors_all.launch.xml
+      ros2 launch eqm5_sensors_bringup sensors_all.launch.xml sync_host_clock:=true
+
+  不含(有意为之):
+  - 相机: TZTEK GMSL 厂商 SDK(非 ROS 包,sudo 初始化/解码库拷贝),宿主机
+    `start_all_sensors.sh camera` 单独挂起;
+  - 底盘 CAN / vehicle_interface: 执行器桥接层仅限 M3 授权流程
+    (eqm5_vehicle_interface/launch/vehicle_interface.launch.xml,rx_only 默认 true;
+    注意 can_board_driver.launch.py 自身 rx_only 默认 false,勿裸起)。
+
+  与 Autoware 栈(phase6 的 vehicle 模式)互斥: 栈内 launch_sensing_driver:=true 已自带
+  LiDAR 驱动,同开会导致驱动双开(同组 UDP 数据被两个节点争抢)。本文件用于
+  不拉 Autoware 栈的传感器采集/录包/联调场景。
+
+  时序提示: 上车建议先 sync_host_clock:=true 让授时步进完成后再挂其余传感器;
+  步进跳钟瞬间的 TF/时间跳变会被其他节点观测到(见 docs/ins570d-授时与时基统一方案.md)。
+-->
+<launch>
+  <arg name="sync_host_clock" default="false"
+       description="INS GPS 步进校主机钟(容器 privileged 已具备 CAP_SYS_TIME);上车建议 true"/>
+  <arg name="sync_step_threshold_ms" default="200" description="步进阈值,与 INS 节点默认对齐"/>
+  <arg name="ins_serial_port" default="/dev/ttysWK1"/>
+  <arg name="ins_baudrate" default="115200"/>
+  <arg name="radar_can_interface" default="can1" description="毫米波所在 SocketCAN 口(2026-10-22 实测 can1)"/>
+
+  <!-- 4x LiDAR(760 前/后 + 750 左/右),话题 /sensing/lidar/<n>/pointcloud_raw_ex
+       (vanjee_eqm5_all 的 push_ros_namespace 为绝对路径,见提交 8a5a603——
+       相对写法在 Autoware 栈内启动时会被顶层 sensing 叠成 /sensing/sensing/... ) -->
+  <include file="$(find-pkg-share nebula_vanjee)/launch/vanjee_eqm5_all.launch.xml"/>
+
+  <!-- 2x ARS408(前/后),话题 /sensing/radar/<n>/objects + /scan,中间话题 /sensing/radar/can_raw -->
+  <include file="$(find-pkg-share pe_ars408_ros)/launch/ars408.launch.py">
+    <arg name="can_interface" value="$(var radar_can_interface)"/>
+  </include>
+
+  <!-- INS570D(时基基准/定位输入),话题 /sensing/imu/imu_data /sensing/gnss/fix /sensing/imu/twist -->
+  <include file="$(find-pkg-share eqm5_ins570d)/launch/ins570d.launch.py">
+    <arg name="serial_port" value="$(var ins_serial_port)"/>
+    <arg name="baudrate" value="$(var ins_baudrate)"/>
+    <arg name="sync_host_clock" value="$(var sync_host_clock)"/>
+    <arg name="sync_step_threshold_ms" value="$(var sync_step_threshold_ms)"/>
+  </include>
+</launch>
