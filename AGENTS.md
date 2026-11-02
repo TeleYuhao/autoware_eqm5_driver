@@ -12,6 +12,7 @@ NVIDIA Jetson（aarch64，JetPack 6 / R36）。所有数据按 Autoware 规范�
 | `src/nebula_vanjee/` | 4×Vanjee 雷达（760 前/后、750 左/右），以太网 UDP，总 launch `vanjee_eqm5_all.launch.xml`，每台参数在 `nebula_vanjee/config/*.param.yaml` | colcon 多包（nebula_vanjee + vanjee_common/decoders/hw_interfaces） |
 | `src/eqm5_ins570d/` | INS570D 组合导航，串口 `/dev/ttysWK1`，BDDB0B 私有二进制协议 | colcon 包；协议核心纯 C++17 无 ROS |
 | `src/can_board_driver/` | 线控底盘 CAN（SocketCAN `can0`），0x3Ax 反馈解析 + 0x30x 控制编码 | colcon 包；报文类在 `chassis_driver/command_<hexid>.{h,cpp}`（每报文一文件） |
+| `src/ars408_driver/` | Continental ARS408 前/后毫米波（官方驱动 pe_ars408_ros，can1，id_base 0x600/0x610 分址） | vendored 官方驱动 + 本地补丁（见包 README 改动清单） |
 | `src/common_msgs_humble/` | 自定义消息（Controllon/Controllat/Actuator 等） | 消息包，新增 msg 放这里 |
 | `camera_drive/` | 7 路 GMSL 相机（TZTEK 厂家 SDK） | **非 ROS/colcon 包**，SDK 预编译；入口 `tztek_camera.sh` |
 | `src/nebula_core/`、`src/diagnostic_updater/`、`src/autoware_cmake/` | nebula 框架核心 / 诊断库 / 构建基建 | 上游依赖，一般不改动 |
@@ -73,6 +74,10 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
 - **相机时间戳补偿**：`CAMERA_STAMP_OFFSET_NS` 环境变量（默认不设=0）；
   标定工具 `camera_drive/tools/calib_camera_latency.py`，参考值与未竟上车项在
   票 03；重编仅 aarch64（含此改动的 `ros2_demo` 上车后需重编验证）
+- **ARS408 官方驱动门控**：`pe_ars408_ros` 要求先收到 0x201 RadarState 才发布
+  目标（`/sensing/radar/*/objects`）；candump 有 0x60x 无话题时先查 0x201。
+  id_base 分址（0x600/0x610）与 DLC 容差是本地补丁，改解析器必跑
+  `bash src/ars408_driver/selftest.sh`
 - **录包 δ 报告**：`python3 src/eqm5_ins570d/tools/timesync_report.py <包目录>`
   一键出全传感器对齐报告（lidar/相机/毫米波 vs IMU + 漂移率）；旧
   `timesync_check.py` 仅 lidar−IMU 快检，口径一致

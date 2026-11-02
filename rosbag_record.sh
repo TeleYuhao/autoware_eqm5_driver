@@ -7,11 +7,11 @@
 #   ./rosbag_record.sh /media/ssd/demo    # 指定输出目录
 #   ./rosbag_record.sh auto 600           # 自动命名, 录 600 秒自动停止
 #
-# 录制内容(28 个话题):
+# 录制内容(25 个话题):
 #   4× 激光雷达 pointcloud_raw_ex(Autoware 预处理输入)
 #   IMU(/sensing/imu/imu_data, twist) + GNSS(fix, heading_deg)
 #   底盘 /actuator
-#   毫米波 front/rear ×(sensorradar + radar_objects + radar_info)
+#   毫米波 front/rear ×objects(RadarTracks) + can_raw 原始帧
 #   7× 相机 image/compressed + 6× camera_info(camera_07 无内参)
 #
 # 磁盘占用参考(2026-10-22 实测带宽): 合计 ~230 MB/s ≈ 0.8 TB/小时
@@ -43,9 +43,10 @@ set +u
 source /opt/ros/humble/setup.bash
 source "$WS_DIR/install/setup.bash"
 set -u
-# 修复: 这两个纯消息包因 .catkin 布局未被 setup.bash 链入 AMENT_PREFIX_PATH,
-# 缺了会导致录包器报 "unknown type" 而丢弃 /actuator 与 /sensing/radar/*/sensorradar
-for p in common_msgs_humble radar_msgs_humble; do
+# 修复: 这个纯消息包因 .catkin 布局未被 setup.bash 链入 AMENT_PREFIX_PATH,
+# 缺了会导致录包器报 "unknown type" 而丢弃 /actuator
+# （2026-10-29 换官方 ARS408 驱动后雷达话题为 radar_msgs/RadarTracks，系统包自带）
+for p in common_msgs_humble; do
     [ -d "$WS_DIR/install/$p" ] && export AMENT_PREFIX_PATH="$WS_DIR/install/$p:$AMENT_PREFIX_PATH"
 done
 
@@ -59,12 +60,9 @@ TOPICS=(
     /sensing/gnss/fix
     /sensing/gnss/heading_deg
     /actuator
-    /sensing/radar/front/sensorradar
-    /sensing/radar/front/radar_objects
-    /sensing/radar/front/radar_info
-    /sensing/radar/rear/sensorradar
-    /sensing/radar/rear/radar_objects
-    /sensing/radar/rear/radar_info
+    /sensing/radar/front/objects
+    /sensing/radar/rear/objects
+    /sensing/radar/can_raw
     /sensing/camera/camera_01/image/compressed
     /sensing/camera/camera_02/image/compressed
     /sensing/camera/camera_03/image/compressed

@@ -1,0 +1,23 @@
+# EQM5 前向 ARS408（Continental 官方解析器）参数
+#
+# 硬件约定（2026-10-22 实测确认）：前/后两颗 ARS408 同挂 can1（500 kbit/s），
+# 按万集约定以 id_base 分址——目标帧 = id_base + 0xA..0xE：
+#   前向 0x600 → 0x60A(数量) 0x60B(通用) 0x60C(质量) 0x60D(扩展)
+#   后向 0x610 → 0x61A 0x61B 0x61C 0x61D
+# 0x201 RadarState 不随基址偏移（两颗共用，节点只读不依赖它区分雷达）。
+#
+# ⚠ 上车确认项：
+#   - 若 candump 能看到 0x60x 但话题无数据：官方解析器要求先收到 0x201 状态帧
+#     才发布（数据手册：测量模式下周期广播）；确认 candump 有 0x201。
+#   - 若只收到 0x601-0x609 cluster 帧：雷达被配置为 cluster 输出，需发 0x200
+#     RadarConfiguration 切回 object 输出（README"配置雷达"一节）。
+
+/**:
+  ros__parameters:
+    id_base: 1536        # 0x600（前向；后向实例用 0x610=1552）
+    output_frame: radar_front_link
+    publish_radar_track: true
+    publish_radar_scan: false
+    sequential_publish: false   # 数量帧(0x60A)到达=周期完成才发布（原厂语义）
+    size_x: 1.8          # 输出目标假定尺寸 [m]（远距距离分辨率推得，上游默认）
+    size_y: 1.8

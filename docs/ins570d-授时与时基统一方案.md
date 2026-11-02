@@ -254,4 +254,7 @@ timeout 三路径 + `--skip`）。terminals 版 INS 为 1 号标签，输出 tee
 4. 授时后录 ≥10min 全传感器包 → `timesync_report.py` 出验收基线（spec 验收②③）
    → 回填本节与 spec；
 5. CAN 进入/退出自动流程复验（与授时同场做，安全员在位）；
-6. 毫米波打戳提前到 CAN 帧到达时刻（spec 可选低优先级，本轮未做：ARS408 消息无 header，需改 eqm5_ars408 发布链路，收益相对成本小；若 radar−IMU 基线显示需要再做，挂账于此）。
+6. 毫米波打戳提前到 CAN 帧到达时刻（spec 可选低优先级，本轮未做，挂账于此；
+   2026-10-29 换官方 ARS408 驱动后前提已变：RadarTracks 自带 header（接收端
+   打戳），`/sensing/radar/can_raw` 也已录包，若要做可直接用 can_raw 帧时刻
+   校核，无需再改发布链路）。

@@ -9,7 +9,8 @@
 首/尾 20% 窗口均值，覆盖 ≥10 分钟时另给线性漂移速率（评估步进阈值用）。
 
 维度: 雷达点云 */pointcloud_raw_ex、相机 /sensing/camera/*/image/compressed、
-毫米波 /sensing/radar/*/radar_objects、（lidar−IMU 与既有 2026-10-26 实测
+毫米波 /sensing/radar/*/objects（2026-10-29 换官方驱动前旧包为 */radar_objects，
+  两者后缀均以 objects 结尾，新旧录包都能解析）、（lidar−IMU 与既有 2026-10-26 实测
 基准"mean≈5ms/max≈10ms/无漂移趋势"同口径，原脚本 timesync_check.py 保留不动）。
 
 实现说明: 只读各消息头部的 header.stamp——rosbag2 CDR 序列化的消息前 12 字节
@@ -23,7 +24,7 @@ import pathlib
 import sys
 
 LIDAR_SUFFIX = "pointcloud_raw_ex"
-RADAR_SUFFIX = "radar_objects"
+RADAR_SUFFIX = "objects"
 CAMERA_MARK = "/image/compressed"
 DRIFT_MIN_SPAN_S = 600.0  # 漂移估计要求的最短覆盖（票面 ≥10 分钟）
 
@@ -40,7 +41,7 @@ def cdr_stamp_ns(data: bytes):
     """从 CDR 序列化消息头部直接取 header.stamp（sec/nsec 均小端 @4/@8）。
 
     适用一切以 std_msgs/Header 开头的消息（Imu/PointCloud2/CompressedImage/
-    RadarObjects 均是）。布局不符（如 TFF 或消息不以 Header 开头）返回 None。
+    RadarTracks 均是）。布局不符（如 TFF 或消息不以 Header 开头）返回 None。
     """
     if len(data) < 12 or data[0] != 0x00 or data[1] != 0x01:
         return None

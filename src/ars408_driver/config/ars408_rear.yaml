@@ -1,0 +1,15 @@
+# EQM5 后向 ARS408 参数（同一颗型号，非 SRR308——2026-10-29 确认前后都是 ARS408）
+#
+# 与前向唯一差异：id_base 0x610（同总线第二颗的目标帧分址 0x61A-0x61D）
+# frame_id：传感器自身系直发，朝向由 sensor_kit 外参 TF（radar_rear_link
+# yaw≈-175.5°）承担，与前向旧驱动的约定一致。
+
+/**:
+  ros__parameters:
+    id_base: 1552        # 0x610
+    output_frame: radar_rear_link
+    publish_radar_track: true
+    publish_radar_scan: false
+    sequential_publish: false
+    size_x: 1.8
+    size_y: 1.8

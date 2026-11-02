@@ -177,8 +177,8 @@ start_radar() {
         log "radar 已在运行 (PID $(cat "$(pidfile radar)")), 跳过"
         return 0
     fi
-    log "启动毫米波雷达 ×2 (前 ARS408 0x600 + 后 0x610, can1) (日志 sensor_logs/radar.log)"
-    setsid nohup ros2 launch eqm5_ars408 ars408.launch.py \
+    log "启动毫米波雷达 ×2 (前 ARS408 0x600 + 后 0x610, can1, 官方驱动) (日志 sensor_logs/radar.log)"
+    setsid nohup ros2 launch pe_ars408_ros ars408.launch.py \
         >"$LOG_DIR/radar.log" 2>&1 &
     echo $! > "$(pidfile radar)"
 }
@@ -215,8 +215,9 @@ stop_component() {
                 pkill -f "tztek_camera.sh ros2" 2>/dev/null ;;
         lidar)  pkill -f "ros2 launch nebula_vanjee" 2>/dev/null
                 pkill -f "vanjee_ros_wrapper" 2>/dev/null ;;
-        radar)  pkill -f "ros2 launch eqm5_ars408" 2>/dev/null
-                pkill -f "ars408_node" 2>/dev/null ;;
+        radar)  pkill -f "ros2 launch pe_ars408_ros" 2>/dev/null
+                pkill -f "pe_ars408_node" 2>/dev/null
+                pkill -f "socket_can_receiver_node_exe" 2>/dev/null ;;
         ins)    pkill -f "ros2 launch eqm5_ins570d" 2>/dev/null
                 pkill -f "ins570d_node" 2>/dev/null ;;
         can)    pkill -f "ros2 launch can_board_driver" 2>/dev/null

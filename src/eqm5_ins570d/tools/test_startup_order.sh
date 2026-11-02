@@ -136,7 +136,7 @@ assert_all_started() { # $1=stub日志
     grep -q 'ros2 launch eqm5_ins570d' "$1" && n=$((n+1))
     grep -q 'TZTEK_CAMERA' "$1" && n=$((n+1))
     grep -q 'ros2 launch nebula_vanjee' "$1" && n=$((n+1))
-    grep -q 'ros2 launch eqm5_ars408' "$1" && n=$((n+1))
+    grep -q 'ros2 launch pe_ars408_ros' "$1" && n=$((n+1))
     grep -q 'ros2 launch can_board_driver' "$1" && n=$((n+1))
     [ "$n" -eq 5 ] && ok "$1: 5 组件全部启动" || bad "$1: 仅 $n/5 组件启动"
 }

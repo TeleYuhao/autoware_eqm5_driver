@@ -36,3 +36,11 @@
   授时后的基线）。
 - **上车待办**：授时生效后录 ≥10 分钟全传感器包，跑本工具得到验收基线
   （相机/毫米波 δ 常数化 + 漂移率数字），入档 05 并回填 spec 验收②③。
+
+**2026-10-29 换官方 ARS408 驱动跟进：**
+
+- 毫米波话题 `/sensing/radar/*/radar_objects` → `/sensing/radar/*/objects`
+  （`radar_msgs/RadarTracks`，仍以 std_msgs/Header 开头，免反序列化抽戳不受
+  影响）；`timesync_report.py` 的 `RADAR_SUFFIX` 已改为 `"objects"`——旧包
+  `*/radar_objects` 同样以 objects 结尾，历史录包回归口径不变，合成测试
+  `test_timesync_report.py` 已同步并通过。

@@ -9,7 +9,7 @@
 | 环视相机 | GMSL 相机 ×7 (TZTEK 套件) | GMSL 解串器 (max9296) | `camera_drive/` (非 ROS 包) |
 | 组合导航 | 导远 INS570D ×1 | 串口 `/dev/ttysWK1` | `src/eqm5_ins570d` |
 | 线控底盘 | VCU/ABS/ESC/BCM CAN 反馈 + ACU 控制 ×1 | SocketCAN `can0` (500 kbit/s) | `src/can_board_driver` |
-| 毫米波雷达 | Continental ARS408 前/后 ×2 | CAN (`can1` / CANET UDP 桥) | `src/eqm5_ars408` |
+| 毫米波雷达 | Continental ARS408 前/后 ×2 | CAN (`can1`, 2026-10-22 实测) | `src/ars408_driver`（官方驱动） |
 
 数据均按 Autoware 车端话题规范发布（`/sensing/...`），可直接对接
 Autoware 感知/定位链路。
@@ -24,10 +24,10 @@ official_driver/
 │   ├── nebula_vanjee/      # 4×Vanjee 激光雷达驱动（基于 Autoware nebula 框架）
 │   ├── eqm5_ins570d/       # INS570D 组合导航 rclcpp 驱动（BDDB0B 私有协议解析）
 │   ├── can_board_driver/   # 线控底盘 CAN 驱动（03Ax 反馈解析 + 0x30x 控制编码）
-│   ├── eqm5_ars408/        # ARS408 前/后毫米波雷达（双发布 Sensorradar + autoware RadarObjects）
+│   ├── ars408_driver/      # ARS408 前/后毫米波雷达（官方驱动 tier4/ars408_driver + id_base 分址补丁）
 │   ├── common_msgs_humble/ # 自定义消息（Controllon/Controllat/Actuator 等）
-│   ├── radar_msgs_humble/  # 万集风格雷达消息（Sensorradar）
-│   ├── autoware_sensing_msgs/ # Autoware 感知消息（RadarObjects 等，eqm5_ars408 依赖）
+│   ├── radar_msgs_humble/  # 万集风格雷达消息（Sensorradar，旧驱动遗留，供旧录包回放）
+│   ├── autoware_sensing_msgs/ # Autoware 感知消息（GnssInsOrientation 等，eqm5_ins570d 依赖）
 │   ├── diagnostic_updater/ # 诊断依赖库
 │   ├── nebula_core/        # nebula 框架核心（雷达驱动依赖）
 │   └── autoware_cmake/     # 构建基础设施
@@ -67,7 +67,7 @@ cd camera_drive/demo && ./build.sh 4    # 产出 demo/ros2_demo
 ```bash
 bash src/can_board_driver/selftest.sh    # 0x301/0x303 编码自测
 bash src/eqm5_ins570d/selftest.sh        # INS 协议解析自测（136 项断言）
-bash src/eqm5_ars408/selftest.sh         # ARS408 解码/CANET/消息换算自测
+bash src/ars408_driver/selftest.sh       # ARS408 官方解析器合成帧自测
 ```
 
 ## 一键启动
@@ -222,27 +222,27 @@ ros2 topic echo /actuator --once   # 车速/档位/EPB 等
 
 ```bash
 source install/setup.bash
-ros2 launch eqm5_ars408 ars408.launch.py                 # 前+后两实例
-ros2 launch eqm5_ars408 ars408.launch.py start_rear:=false  # 只启前向
-CAN_IF=can1 bash src/eqm5_ars408/scripts/vehicle_test.sh    # 上车一键测试
+sudo apt install ros-humble-ros2-socketcan                # 接收端依赖（车机一次）
+ros2 launch pe_ars408_ros ars408.launch.py                 # 前+后两实例（含 can1 接收端）
+ros2 launch pe_ars408_ros ars408.launch.py start_rear:=false  # 只启前向
+CAN_IF=can1 bash src/ars408_driver/scripts/vehicle_test.sh    # 上车一键测试
 ```
 
-每个实例同周期双发布（同一批目标的两种表达）：
+2026-10-29 起换用 Continental 官方驱动（tier4/ars408_driver，包名
+`pe_ars408_ros`，本地改动见包内 README）：
 
 | 话题 | 类型 | 内容 |
 |---|---|---|
-| `/sensing/radar/{front,rear}/sensorradar` | `radar_msgs_humble/Sensorradar` | 原厂表达（x=横向 y=纵向，rms 为档位索引），旧消费方/录包兼容 |
-| `/sensing/radar/{front,rear}/radar_objects` | `autoware_sensing_msgs/RadarObjects` | **Autoware 表达**（x=前向 y=横向，协方差已换算，类别为 Autoware 枚举），直接接 `autoware_radar_objects_adapter` |
-| `/sensing/radar/{front,rear}/radar_info` | `autoware_sensing_msgs/RadarInfo` | 启动发一次：可用类别、`absolute_dynamics=false`（相对动力学） |
+| `/sensing/radar/can_raw` | `can_msgs/Frame` | can1 原始帧（ros2_socketcan 接收端），前后共用 |
+| `/sensing/radar/{front,rear}/objects` | `radar_msgs/RadarTracks` | 目标列表（`id_base` 0x600/0x610 分址，frame `radar_front/rear_link`） |
 
 ```bash
-ros2 topic hz /sensing/radar/front/radar_objects   # 期望 ≈13.5 Hz（2026-10-22 实测 13.5/13.6 Hz）
+ros2 topic hz /sensing/radar/front/objects   # 期望 ≈13.5 Hz（参考旧驱动 2026-10-22 实测）
 ```
 
-> ⚠️ 上车待确认（详见包内 README）：传输路径（`can1` 直连 / CANET UDP 桥 4001）
-> 与波特率；雷达是否配置为输出目标列表 0x60A~0x60E（只发 cluster 收不到）；
-> 前后两颗的 id_base（0x600/0x610）与总线归属；`radar_front/rear_link` 外参 TF。
-> 协议解码层已做大陆官方 ars_40X 逐位交叉校验，selftest 不依赖硬件。
+> ⚠️ 上车确认项（详见包内 README）：candump 需有 0x201 状态帧（官方解析器
+> 先收 0x201 才发布）；只收 0x601-0x609 cluster 的话需发 0x200 切回 object
+> 输出；`radar_front/rear_link` 外参 TF（后向 yaw≈-175.5°，与前向约定一致）。
 
 ## 数据话题速查
 
@@ -256,8 +256,7 @@ ros2 topic hz /sensing/radar/front/radar_objects   # 期望 ≈13.5 Hz（2026-10
 | `/sensing/imu/twist` | INS570D | ~100 Hz |
 | `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7 | 限流值（脚本默认 10 Hz），不限流 ~30 Hz |
 | `/actuator` | 底盘 CAN 反馈 | 9.9 Hz |
-| `/sensing/radar/{front,rear}/radar_objects` | ARS408 毫米波（autoware RadarObjects） | 13.5 / 13.6 Hz ×2 |
-| `/sensing/radar/{front,rear}/sensorradar` | ARS408 毫米波（原厂格式） | 13.5 / 13.6 Hz ×2 |
+| `/sensing/radar/{front,rear}/objects` | ARS408 毫米波（radar_msgs/RadarTracks，官方驱动） | ~13.5 Hz ×2（官方驱动上车后复测） |
 | `/controllon` `/controllat`（订阅） | 上位机 | — |
 
 **时间戳/时基**：IMU/GNSS 为 GPS 时基（INS570D 协议时间），其余传感器跟随
@@ -274,7 +273,7 @@ Jetson 主机钟（由 INS GPS 步进授时）。全车时基继承关系、参�
 ```
 
 - 覆盖：4× 激光雷达 `pointcloud_raw_ex`、IMU/GNSS 全部话题、底盘 `/actuator`、
-  毫米波 ×2（`sensorradar`+`radar_objects`+`radar_info`）、7× 相机压缩图 + 6× camera_info
+  毫米波 ×2（`objects` RadarTracks）+ `/sensing/radar/can_raw` 原始帧、7× 相机压缩图 + 6× camera_info
 - 实测带宽 ~130 MB/s ≈ **0.5 TB/小时**（点云占 90%），mcap 存储、4GB 自动分片；
   车机 NVMe（1.7T 空闲）约可连续录 3 小时
 - 回放 `ros2 bag play <目录>`；录完看 `Total lost` 比例（启动瞬间的 BEST_EFFORT

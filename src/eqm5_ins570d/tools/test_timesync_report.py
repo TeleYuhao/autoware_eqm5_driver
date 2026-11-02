@@ -74,8 +74,8 @@ def build_bag(bag_dir):
             "sensor_msgs/msg/CompressedImage",
         ),
         "radar": (
-            "/sensing/radar/front/radar_objects",
-            "autoware_sensing_msgs/msg/RadarObjects",
+            "/sensing/radar/front/objects",
+            "radar_msgs/msg/RadarTracks",
         ),
     }
     for name, (topic, typ) in topics.items():

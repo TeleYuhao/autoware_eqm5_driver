@@ -117,7 +117,7 @@ start_lidar() {
 }
 start_radar() {
     already_running radar && { log "radar 已在运行, 跳过"; return 0; }
-    keep_open "EQM5-4毫米波雷达" "${ROS_PRE} ros2 launch eqm5_ars408 ars408.launch.py"
+    keep_open "EQM5-4毫米波雷达" "${ROS_PRE} ros2 launch pe_ars408_ros ars408.launch.py"
 }
 # 可选参数 $1: sync_host_clock 取值(true/false)。全启授时编排传入以开启步进；
 # 单独启动 ins 不传，保持节点默认(false)——单独启动用法行为不变。
@@ -157,7 +157,8 @@ stop_all() {
     log "停止全部传感器进程..."
     pkill -f "demo/ros2_demo"           2>/dev/null; pkill -f "tztek_camera.sh ros2"      2>/dev/null
     pkill -f "ros2 launch nebula_vanjee" 2>/dev/null; pkill -f "vanjee_ros_wrapper"   2>/dev/null
-    pkill -f "ros2 launch eqm5_ars408"   2>/dev/null; pkill -f "ars408_node"          2>/dev/null
+    pkill -f "ros2 launch pe_ars408_ros" 2>/dev/null; pkill -f "pe_ars408_node"       2>/dev/null
+    pkill -f "socket_can_receiver_node_exe"       2>/dev/null
     pkill -f "ros2 launch eqm5_ins570d"  2>/dev/null; pkill -f "ins570d_node"         2>/dev/null
     pkill -f "ros2 launch can_board_driver" 2>/dev/null; pkill -f "can_board_driver_node" 2>/dev/null
     sleep 1
@@ -206,7 +207,7 @@ case "$ACTION" in
         log "全部标签已打开(点击标签或 Alt+1..5 切换)。数据验证:"
         log "  ros2 topic hz /sensing/imu/imu_data          # ~100 Hz"
         log "  ros2 topic list | grep -c image/compressed   # 7 路相机"
-        log "  ros2 topic hz /sensing/radar/front/sensorradar         # ~13.5 Hz"
+        log "  ros2 topic hz /sensing/radar/front/objects             # ~13.5 Hz"
         log "  ros2 topic hz /actuator                      # ~10 Hz"
         ;;
 esac
