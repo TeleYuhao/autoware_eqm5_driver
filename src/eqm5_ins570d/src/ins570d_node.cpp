@@ -229,12 +229,12 @@ private:
           get_logger(), "link: %.1f fps (63B=%zu 88B=%zu total=%zu) xor_fail=%zu "
                         "implausible=%zu(%s) buffered=%zu "
                         "gps_stamp_fallback=%zu stamp_jump_reject=%zu "
-                        "gps_host_offset=%+.1fms sync_steps=%zu",
+                        "gps_host_offset=%+.1fms sync_steps=%zu bad_fix_drop=%zu",
           static_cast<double>(frames_since_log) / window_s, count_63_, count_88_,
           count_total_, parser_.xor_fail_count(), parser_.implausible_count(),
           ins570d::reject_reason_name(parser_.last_reject_reason()),
           parser_.buffered_bytes(), gps_stamp_fallbacks_, stamp_jump_rejects_,
-          gps_host_offset_ms_, sync_steps_);
+          gps_host_offset_ms_, sync_steps_, bad_fix_drops_);
         frames_since_log = 0;
         t_log_last = t_now;  // 复位窗口，fps 分母始终是本窗口时长
       }
@@ -418,7 +418,16 @@ private:
     } else {
       fix.position_covariance_type = NavSatFix::COVARIANCE_TYPE_UNKNOWN;
     }
-    fix_pub_->publish(fix);
+    // 帧合法性守卫（2026-11-03 实车）：串口错位/半帧解析会产生离谱经纬度
+    //（实测 lat=8.4e6 度），下游 gnss_poser 收到越界值会直接 abort——丢弃该帧。
+    if (std::abs(fix.latitude) > 90.0 || std::abs(fix.longitude) > 180.0) {
+      ++bad_fix_drops_;
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 5000, "dropping out-of-range GNSS fix (lat=%.4f lon=%.4f)",
+        fix.latitude, fix.longitude);
+    } else {
+      fix_pub_->publish(fix);
+    }
 
     // ---------- std_msgs/Float64 heading_deg ----------
     // 航向换算：设备/FLU 航向 ENU 化后（flu.yaw，东偏北逆时针为正，取反约定见
@@ -474,6 +483,7 @@ private:
   double gps_host_offset_ms_ = 0.0;  // 主机钟 - GPS 钟（+ = 主机快），链路统计可见
   std::size_t sync_steps_ = 0;
   std::size_t implausible_logged_ = 0;  // 上次告警时的毒帧门计数（增量告警用）
+  std::size_t bad_fix_drops_ = 0;  // 越界经纬度丢弃数（串口错位/半帧，见 publish 处守卫）
 
   // ---- 解析器与发布器 ----
   ins570d::Parser parser_;
