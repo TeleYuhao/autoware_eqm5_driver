@@ -40,7 +40,9 @@
 #include <autoware_vehicle_msgs/msg/steering_report.hpp>
 #include <autoware_vehicle_msgs/msg/velocity_report.hpp>
 #include <autoware_vehicle_msgs/msg/turn_indicators_command.hpp>
+#include <autoware_vehicle_msgs/msg/turn_indicators_report.hpp>
 #include <autoware_vehicle_msgs/msg/hazard_lights_command.hpp>
+#include <autoware_vehicle_msgs/msg/hazard_lights_report.hpp>
 
 #include <common_msgs_humble/msg/actuator.hpp>
 #include <common_msgs_humble/msg/controllat.hpp>
@@ -55,7 +57,9 @@ using GearReport = autoware_vehicle_msgs::msg::GearReport;
 using SteeringReport = autoware_vehicle_msgs::msg::SteeringReport;
 using VelocityReport = autoware_vehicle_msgs::msg::VelocityReport;
 using TurnIndicatorsCommand = autoware_vehicle_msgs::msg::TurnIndicatorsCommand;
+using TurnIndicatorsReport = autoware_vehicle_msgs::msg::TurnIndicatorsReport;
 using HazardLightsCommand = autoware_vehicle_msgs::msg::HazardLightsCommand;
+using HazardLightsReport = autoware_vehicle_msgs::msg::HazardLightsReport;
 using Actuator = common_msgs_humble::msg::Actuator;
 using Controllon = common_msgs_humble::msg::Controllon;
 using Controllat = common_msgs_humble::msg::Controllat;
@@ -76,16 +80,24 @@ public:
     max_pedal_accel_ = declare_parameter<double>("max_pedal_accel_mps2", 2.5);
     brake_bias_ = declare_parameter<double>("brake_bias", 1.0);
 
+    // 状态话题必须 reliable: Autoware 下游(vehicle_velocity_converter/
+    // topic_state_monitor 等)以 RELIABLE 订阅, best_effort 会被 DDS 拒配对,
+    // 反馈全断(2026-11-03 实车实测)。sensor_qos 只适合订阅 CAN 板反馈流。
+    auto status_qos = rclcpp::QoS(10).reliable();
     auto sensor_qos = rclcpp::QoS(10).best_effort();
     auto cmd_qos = rclcpp::QoS(10).reliable();
 
     // ---- Autoware status outputs ----
     pub_velocity_ = create_publisher<VelocityReport>(
-      "/vehicle/status/velocity_status", sensor_qos);
+      "/vehicle/status/velocity_status", status_qos);
     pub_steering_ = create_publisher<SteeringReport>(
-      "/vehicle/status/steering_status", sensor_qos);
+      "/vehicle/status/steering_status", status_qos);
     pub_gear_ = create_publisher<GearReport>(
-      "/vehicle/status/gear_status", sensor_qos);
+      "/vehicle/status/gear_status", status_qos);
+    pub_turn_ = create_publisher<TurnIndicatorsReport>(
+      "/vehicle/status/turn_indicators_status", status_qos);
+    pub_hazard_ = create_publisher<HazardLightsReport>(
+      "/vehicle/status/hazard_lights_status", status_qos);
 
     // ---- CAN board command outputs ----
     pub_controllon_ = create_publisher<Controllon>("controllon", 10);
@@ -179,6 +191,28 @@ private:
     gear.stamp = stamp;
     gear.report = map_gear(msg->gear);
     pub_gear_->publish(gear);
+
+    // turn indicators: CAN BCM1 0 Off/1 Left/2 Right → DISABLE=1/LEFT=2/RIGHT=3
+    TurnIndicatorsReport turn;
+    turn.stamp = stamp;
+    switch (msg->turnlight) {
+      case 1:
+        turn.report = TurnIndicatorsReport::ENABLE_LEFT;
+        break;
+      case 2:
+        turn.report = TurnIndicatorsReport::ENABLE_RIGHT;
+        break;
+      default:
+        turn.report = TurnIndicatorsReport::DISABLE;
+        break;
+    }
+    pub_turn_->publish(turn);
+
+    // hazard lights: blinkerstatus 0 Off/1 On → DISABLE=1/ENABLE=2
+    HazardLightsReport hz;
+    hz.stamp = stamp;
+    hz.report = msg->blinkerstatus ? HazardLightsReport::ENABLE : HazardLightsReport::DISABLE;
+    pub_hazard_->publish(hz);
   }
 
   void on_watchdog()
@@ -297,6 +331,8 @@ private:
   rclcpp::Publisher<VelocityReport>::SharedPtr pub_velocity_;
   rclcpp::Publisher<SteeringReport>::SharedPtr pub_steering_;
   rclcpp::Publisher<GearReport>::SharedPtr pub_gear_;
+  rclcpp::Publisher<TurnIndicatorsReport>::SharedPtr pub_turn_;
+  rclcpp::Publisher<HazardLightsReport>::SharedPtr pub_hazard_;
   rclcpp::Publisher<Controllon>::SharedPtr pub_controllon_;
   rclcpp::Publisher<Controllat>::SharedPtr pub_controllat_;
 
