@@ -9,6 +9,9 @@
 #include "libyuv.h"
 #include "jpeg_encode_api.h"
 #include "mgr_camera_jpegenc.h"
+#if defined(SUPPORT_JPEGENC) && defined(SUPPORT_ROS2)
+#include "mgr_camera_raw.h"
+#endif
 #include "camera_type.h"
 #include "rtsps_push.h"
 #include "vin_log.h"
@@ -81,6 +84,9 @@ public:
 
 #ifdef SUPPORT_JPEGENC
     CMgrCameraJpegEnc *m_pCamerajpeg; // jpeg编码器
+#if defined(SUPPORT_ROS2)
+    CMgrCameraRaw *m_pCameraraw; // raw发布器（运行模式选 raw 时创建，jpeg句柄保持空）
+#endif
 #endif
 
 #ifdef SUPPORT_RTSPS

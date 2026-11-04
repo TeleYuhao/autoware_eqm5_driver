@@ -64,7 +64,7 @@ show_help(){
     功能2: jpg  保存jpg数据
     功能3: rtsp 推流
     功能4: show OPENCV显示
-    功能5: ros2 ros2发布（可带发布帧率上限，如 ./tztek_camera.sh ros2 15 10）
+    功能5: ros2 ros2发布（可带发布帧率上限与格式，如 ./tztek_camera.sh ros2 15 10 raw）
     功能6: init 相机初始化（不包含取图）
     功能7: parm 获取相机内参
     功能8: ros1 ros1发布\033[0m"
@@ -134,11 +134,13 @@ function ros2_func
         sudo chmod 777 /dev/video*
     fi
 
-    echo "ros2发布,需安装ros2环境,目前发布的是jpeg数据"
-    echo "用法: ./tztek_camera.sh ros2 <相机掩码> [发布帧率上限]"
+    echo "ros2发布,需安装ros2环境,发布格式可选 jpeg(缺省,压缩,录包用) 或 raw(未压缩rgb8,接感知直喂)"
+    echo "用法: ./tztek_camera.sh ros2 <相机掩码> [发布帧率上限] [raw|jpeg]"
     echo "  发布帧率上限: 可选,<=0或缺省不限流,如 10 = 最高10fps发布(采集帧率不变)"
+    echo "  raw|jpeg: 可选发布格式,缺省 jpeg;raw 带宽≈6MB/帧,建议配帧率上限"
+    echo "  例: 3检测相机(camera_01/02/04) 10fps raw: ./tztek_camera.sh ros2 11 10 raw"
     echo "  只限帧率不改掩码时掩码传空串: ./tztek_camera.sh ros2 \"\" 10"
-    ./demo/ros2_demo $param2 $param3
+    ./demo/ros2_demo $param2 $param3 $param4
 }
 
 function ros1_func
@@ -199,8 +201,9 @@ get_mask
 param1=""
 param2=""
 param3=""
+param4=""
   
-# 定义一个函数来存储前三个参数  
+# 定义一个函数来存储前四个参数  
 store_params() {  
     if [ $# -ge 1 ]; then  
         param1=$1  
@@ -213,6 +216,9 @@ store_params() {
     fi
     if [ $# -ge 3 ]; then  
         param3=$3  
+    fi  
+    if [ $# -ge 4 ]; then  
+        param4=$4  
     fi  
 }  
 

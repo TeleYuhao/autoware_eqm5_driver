@@ -6,7 +6,7 @@
 > 说明：本文档对应的源码路径均以仓库根 `eqm5_driver/camera_drive/` 为起点。
 >
 > **章节导航**：§1 frame_id（必改）｜§2 话题名｜§3 帧率｜§4 补 CameraInfo（可选）｜
-> §5 编译运行｜§6 遗留问题｜§7 检查清单
+> §5 编译运行｜§6 遗留问题｜§7 检查清单｜修改⑤ raw 发布（单机直喂链路，2026-11-04 落地）
 
 ---
 
@@ -26,6 +26,9 @@
 | `demo/Makefile:32` `SUPPORT_JPEGENC` | `n`（关闭） |
 | `demo/ros2_demo` 二进制 | **不存在**（`demo/` 下只有 2023-03-15 的 `camera_demo` / `init_demo` / `showimg_demo`） |
 | `frame_id` | **未初始化内存**，见下方修改①（必改） |
+
+> **2026-11-04 状态更新**：本节表格是文档初稿（2026-10-19）的历史快照。上表四项均已解决——
+> 修改①②③④ 已落地（`./build.sh 4` 可产出 `demo/ros2_demo`），修改⑤ raw 发布也已落地（见文末）。
 
 ---
 
@@ -519,6 +522,15 @@ ros2 topic bw  /cam0/compressed       # 看实际带宽
 - [ ] camera_info 话题路径 = `<base>/camera_info`，与修改② 的话题名格式一致
 - [ ] **遮挡验证过 pipeid ↔ 物理位置映射**，并按实测调整了 `g_CamIntrinsics[]` 行序
 
+**若用修改⑤ raw 发布（`ros2 <mask> <fps> raw`）**
+
+- [ ] `ros2_demo` 为**落地本仓 raw 改动后**重编的车机产物（x86 开发机不可编 aarch64）
+- [ ] `ros2 topic hz /sensing/camera/camera_01/image_raw` 达到目标帧率且**长时间稳定（>60s，重点观察第 8~10s 是否 tegra VI 停帧）**
+- [ ] `ros2 topic echo /sensing/camera/camera_01/image_raw --once --field encoding` = `rgb8`
+- [ ] `camera_info` 与图像同频、同 `frame_id`（camera_0N_optical_link）
+- [ ] Autoware 侧切换清单（见修改⑤末节）已执行：解压链退场、image_raw0..2 重映射、point_project_to_unrectified_image=true、CycloneDDS SHM
+- [ ] 带宽实测：`ros2 topic bw` 三路合计在预期内（10fps × ~6MB ≈ 190MB/s）
+
 ---
 
 ## 附：选择依据速查
@@ -562,3 +574,95 @@ export CAMERA_STAMP_OFFSET_NS=-35500000   # 以标定输出为准（此处 L=+35
 **验证**：设为 X 后 `ros2 topic echo --once /sensing/camera/camera_01/image/compressed
 --field header.stamp` 应整体平移 X；录包前后对比相机−IMU 戳差应平移 X。
 改后需在车机重编（`./build.sh 4`，x86 开发机不可编）。
+
+---
+
+## 修改⑤：raw 发布（单机直喂链路，2026-11-04 落地）
+
+**解决什么**：车上只有一台机器、相机链路是 GMSL。原架构（驱动发 JPEG `CompressedImage`
+→ Autoware 侧 5 路解压 ≈1.2 核 @8×1080p → 假 rect 发布）是为「驱动机 + 感知机」双机设计
+的近似链；单机下驱动直接发 raw，省掉整条解压链的 CPU 和一跳 JPEG 有损压缩/解码延迟，
+且图像内容不再受 JPEG 压缩质量影响。
+
+**与修改①~④ 的关系**：全部共存。JPEG 链路原样保留（缺省行为不变），raw 是运行时选项——
+`./tztek_camera.sh ros2 <mask> <fps> jpeg` 与历史行为逐字节一致；加第 3 参 `raw` 才走 raw。
+
+### 实现（文件清单）
+
+| 文件 | 内容 |
+|---|---|
+| `demo/inc/camera_publish.h` + `demo/source/camera_publish.cpp`（ROS2 段） | 新增 `CRawImagePublisher`：发布 `/sensing/camera/camera_0N/image_raw`（`encoding=rgb8`）+ `<base>/camera_info`；内参表、frame_id（`camera_0N_optical_link`）、`apply_stamp_offset` 与压缩链路同款 |
+| `demo/inc/mgr_camera_raw.h` + `demo/source/mgr_camear_raw.cpp` | 新增 `CMgrCameraRaw`：采集回调只做 YUY2→I420 拷贝入 **2 槽预分配帧池**；I420→rgb8 转换与 DDS 发布在**独立发布线程**；复用 `FrameGate` fps_cap（限流丢帧发生在拷贝前）；池满丢采集新帧（延迟上限 ≈2 采集周期） |
+| `demo/inc/mgr_camera.h` + `demo/source/mgr_camear.cpp` | `CCameraMgr` 按运行模式二选一创建 jpeg/raw 句柄；回调按句柄是否为空分发 |
+| `demo/source/tztek_camer_demo.cpp` | 第 3 参 `raw\|jpeg`（缺省 jpeg）；`-h` 补说明 |
+| `tztek_camera.sh` | `param4` 透传 + 用法文案 |
+
+**关键设计（为什么这么做）**：
+
+1. **发布不在采集线程**（§6.2 遗留问题的正面解决）：eqm5_cam_v4l2 实测记录——采集线程内
+   memcpy+DDS 发布会拖垮 tegra VI 后**静默停帧**（7 路中 5 路在第 8~9 秒停滞）。raw 4~6MB/帧
+   的 DDS 序列化远比 JPEG 重，绝不能留在采集回调里。本实现采集回调只剩 YUY2→I420 拷贝
+   （与 JPEG 链的 Save 同量级，实测已稳定），转换+发布在独立线程。
+2. **编码 rgb8**：与现解压链喂给模型的编码一致（`eqm5_camera_decompress.launch.py` 输出
+   `rgb8`）——消费端零改动，且"未矫正图当矫正图用"的近似等级不变（原本就是未矫正图）。
+   转换链 YUY2→I420→`libyuv::I420ToRAW`（RAW=内存序 R,G,B），两步都走 libyuv SIMD，
+   不引入新依赖（`-lyuv` 在 JPEGENC 构建里本就链接）。
+3. **帧池 2 槽 + 池满丢帧**：V4L2 DMA 缓冲仅 2 块且 QBUF 立即归还，回调必须拷走数据；
+   发布线程偶发滞后时丢采集侧新帧，保证已入队帧的时序与延迟上界。
+4. **Makefile 零改动**：raw 代码仅在 `SUPPORT_JPEGENC && SUPPORT_ROS2` 下编译（libyuv、
+   `sensor_msgs` 链接本就存在），其余构建组合（纯/jpegenc/rtsp）源码级验证不受影响。
+5. **与压缩发布器的代码重复是有意保留**：`CRawImagePublisher` 与 `CCameraPublisher` 的
+   内参填充/camera_info 派生/发布顺序逻辑重复（评审已标注）。不提取公共辅助的原因：
+   JPEG 路径是已上车认证的冻结路径，本改造不碰它；待 raw 链车机验证通过后再合并收敛。
+6. **QoS 与 SHM 强耦合**：raw 发布 QoS 与压缩链路同款（默认 reliable、depth 2）。
+   6MB 帧分片在无共享内存的 UDP 回环下可能反压发布线程（表现为池满丢帧、实际帧率
+   低于 cap）——**先确认第 5 条 SHM 配置生效**（`ros2 topic bw` 无回环 UDP 中断增长），
+   仍异常再考虑改 best_effort/加大 depth。
+
+### 用法（车机）
+
+```bash
+cd <camera_drive>/demo && ./build.sh 4     # 车机重编（raw 代码已含在内）
+cd ..
+./tztek_camera.sh ros2 11 10 raw           # 3 检测相机（camera_01/02/04，掩码 11=0b1011）
+                                           # 10fps 上限，raw rgb8
+./tztek_camera.sh ros2 15 10               # 缺省 jpeg，行为与历史完全一致（录包用）
+```
+
+带宽参考：rgb8 1080p ≈ 6.2MB/帧，3 路 10fps ≈ **190MB/s**（单机回环）。
+
+### Autoware 侧切换清单（启用 raw 时一次性，未执行前别上车切换）
+
+1. **解压链退场**：不再拉起 `eqm5_camera_decompress.launch.py`（phase6 脚本感知侧车）；
+   ⚠️ 切换后新旧话题并存期切勿同时跑解压链与 raw（`image_raw` 话题名会双发冲突——
+   解压链的红绿灯输出版本就叫 `/sensing/camera/camera_0N/image_raw`）。
+2. **ROI 检测输入重映射**：`eqm5_autoware/src/autoware_launch/autoware_launch/launch/
+   components/tier4_perception_component.launch.xml` 的 `image_raw0..2` 三个 arg 从
+   `/sensing/camera/camera_0N/image_rect_color` 改为 `/sensing/camera/camera_0N/image_raw`
+   （该文件是唯一的输入切换点）。
+3. **红绿灯零改动**：TL 链路输入本来就叫 `image_raw`，直连即可（camera_04/02 在掩码 11 内）。
+4. **融合按未矫正图投影**：`autoware_launch/config/perception/object_recognition/detection/
+   image_projection_based_fusion/fusion_common.param.yaml` 开 `point_project_to_unrectified_image: true`
+   （该文件带 `{OVERRIDE}` 注记约定，与 rois_timestamp_offsets 同文件，标注来源与日期）。
+5. **CycloneDDS SHM**（190MB/s 走回环必配，否则 UDP 回环占 CPU）：
+
+   ```xml
+   <!-- CYCLONEDDS_URI 指向的配置中追加 -->
+   <CycloneDDS><Domain>
+     <SharedMemory><Enable>true</Enable><Locator><DomainId>0</DomainId></Locator></SharedMemory>
+   </Domain></CycloneDDS>
+   ```
+
+   依赖 iceoryx 服务（`iceoryx_posh_runtime`；ROS2 humble 的 rmw_cyclonedds 自带），
+   车机启用后 `ros2 topic bw` 应显示发布/订阅内存共享生效（无回环 UDP 中断增长）。
+6. **camera_info 消费方核对**：raw 的 camera_info 是未矫正内参（P 空、K/D 齐全），
+   与解压链时代的发布一致；接入真实 rectify 节点时按 §4.2 的畸变模型表走。
+
+### 验证命令（车机，raw 起来后）
+
+```bash
+ros2 topic hz /sensing/camera/camera_01/image_raw        # 目标帧率且长时间稳定（>60s）
+ros2 topic echo /sensing/camera/camera_01/image_raw --once --field encoding   # rgb8
+ros2 topic bw /sensing/camera/camera_01/image_raw        # 单路 ≈60MB/s @10fps
+ros2 topic hz /sensing/camera/camera_01/camera_info      # 与图像同频
+```

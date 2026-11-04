@@ -209,4 +209,111 @@ bool CCameraPublisher::Publisher(struct timespec stTime, unsigned char *pData, i
 
     return true; // 成功发布返回状态
 }
+
+// ---- CRawImagePublisher：raw 直喂链路（rgb8 + camera_info），发布线程调用 ----
+
+// 构造函数：创建 image_raw 发布者与 camera_info 发布者
+// name 为 <base>/image_raw 形式，camera_info 话题剥掉末尾一段得到 <base>/camera_info
+// "sensing/camera/camera_01/image_raw" → "sensing/camera/camera_01/camera_info"
+CRawImagePublisher::CRawImagePublisher(std::string name, int dwChan, int dwWidth, int dwHeight)
+ :rclcpp::Node(std::string("Image_raw_publisher_") + std::to_string(dwChan))  // 节点名按通道区分，避免多路同名互顶
+{
+    // 保存话题名（缺失会导致frame_id读未初始化内存）
+    strncpy(m_szTopic, name.c_str(), sizeof(m_szTopic));
+    m_szTopic[sizeof(m_szTopic) - 1] = '\0';
+
+    // frame_id 与压缩链路同款 optical link 名，与相机外参 TF 对应
+    snprintf(m_szFrameId, sizeof(m_szFrameId), "camera_%02d_optical_link", dwChan + 1);
+
+    // 创建raw图像类型发布者（队列深度2）
+    m_Publisher = this->create_publisher<sensor_msgs::msg::Image>(name, 2);
+
+    // ---- CameraInfo（与压缩链路共用 camera_intrinsics.h 内参表）----
+    if (dwChan < 0 || dwChan >= (int)(sizeof(g_CamIntrinsics) / sizeof(g_CamIntrinsics[0])))
+    {
+        RCLCPP_WARN(get_logger(), "chan %d out of intrinsics table range, camera_info disabled", dwChan);
+        return;
+    }
+
+    // camera_info 话题：剥掉末尾一段（image_raw）得 <base>，拼 /camera_info
+    char infoTopic[128];
+    const char *last = strrchr(m_szTopic, '/');
+    if (last == NULL)
+    {
+        RCLCPP_WARN(get_logger(), "topic '%s' has no <base>/image_raw form, camera_info disabled",
+                    m_szTopic);
+        return;
+    }
+    snprintf(infoTopic, sizeof(infoTopic), "%.*s/camera_info", (int)(last - m_szTopic), m_szTopic);
+    m_PubInfo = this->create_publisher<sensor_msgs::msg::CameraInfo>(infoTopic, 2);
+
+    // 填充内参：k/r是定长数组（不能用assign），d是vector
+    const SCameraIntrinsics & in = g_CamIntrinsics[dwChan];
+    m_Info.distortion_model = in.distortion_model;
+    for (int i = 0; i < 9; i++) {
+        m_Info.k[i] = in.K[i];
+    }
+    m_Info.d.assign(in.D, in.D + in.nD);
+    m_Info.r = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    // p 留空（未矫正图，消费方按 K/D 投影；Autoware 侧配 point_project_to_unrectified_image=true）
+    m_Info.height = (uint32_t)dwHeight;
+    m_Info.width  = (uint32_t)dwWidth;
+    m_Info.header.frame_id = m_szFrameId;   // 与图像同一 frame_id
+
+    // 内参标定分辨率 vs 实际出流分辨率，不一致说明内参表配错了相机
+    if (dwWidth != 1920 || dwHeight != 1080)
+    {
+        RCLCPP_WARN(get_logger(),
+            "chan %d intrinsics calibrated 1920x1080 but stream %dx%d, K may be wrong",
+            dwChan, dwWidth, dwHeight);
+    }
+    RCLCPP_INFO(get_logger(), "chan %d raw %s model=%s fx=%.1f cx=%.1f frame_id=%s",
+                dwChan, infoTopic, in.distortion_model, in.K[0], in.K[2], m_szFrameId);
+}
+
+CRawImagePublisher::~CRawImagePublisher()
+{
+    // 析构函数（当前无资源需要显式释放，ROS2资源会自动管理）
+}
+
+bool CRawImagePublisher::Publisher(struct timespec stTime, unsigned char *pData, int nDatalen)
+{
+    // 数据有效性检查
+    if (pData == nullptr || nDatalen <= 0) {
+        return false;
+    }
+
+    // 时间戳常数补偿（与压缩链路同款，见文件头 apply_stamp_offset 说明；默认 0 不改变行为）
+    stTime = apply_stamp_offset(stTime);
+
+    // 创建raw图像消息对象
+    sensor_msgs::msg::Image image_msg;
+
+    // 填充消息头信息
+    image_msg.header.stamp.sec = stTime.tv_sec;        // 时间戳秒级部分（来自设备采集时间）
+    image_msg.header.stamp.nanosec = stTime.tv_nsec;   // 时间戳纳秒级部分
+    image_msg.header.frame_id = m_szFrameId;           // 坐标系标识（camera_0N_optical_link）
+
+    // 图像参数：rgb8，与现解压链喂给模型的编码一致（消费端零改动）
+    image_msg.height = m_Info.height;
+    image_msg.width  = m_Info.width;
+    image_msg.encoding = "rgb8";
+    image_msg.is_bigendian = false;
+    image_msg.step = (uint32_t)m_Info.width * 3;
+
+    // 数据填充（由发布线程传入已转换好的 rgb8 缓冲）
+    image_msg.data.resize(nDatalen);
+    std::memcpy(image_msg.data.data(), pData, image_msg.data.size());
+
+    // ---- CameraInfo 与图像同一时间戳，先发info后发image ----
+    if (m_PubInfo)
+    {
+        m_Info.header.stamp = image_msg.header.stamp;
+        m_PubInfo->publish(m_Info);
+    }
+
+    m_Publisher->publish(image_msg);
+
+    return true; // 成功发布返回状态
+}
 #endif

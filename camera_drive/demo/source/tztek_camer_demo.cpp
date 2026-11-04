@@ -38,6 +38,7 @@ int reset_power(); // 重置相机电源（根据不同板卡型号）
 
 int config_index; // 全局配置索引，用于指定启用的通道位掩码（命令行参数传入）
 int pub_fps_cap = 0; // 发布帧率上限（fps，<=0 不限流；命令行第2个参数传入，仅ROS2/JPEGENC链路生效）
+int pub_use_raw = 0; // 发布格式：0=jpeg压缩(缺省，录包用) 1=raw rgb8直喂（命令行第3个参数传入，仅ROS2构建生效）
 
 /**
  * @brief 主函数：相机系统启动入口
@@ -73,10 +74,12 @@ int main(int argc, char *argv[])
         // 检查是否为帮助命令
         if (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)
         {
-            printf("用法: %s [通道掩码] [发布帧率上限]\n"
+            printf("用法: %s [通道掩码] [发布帧率上限] [raw|jpeg]\n"
                    "  通道掩码: 二进制位启用对应通道，如 15 = 0b1111 启用 0/1/2/3 号相机（缺省取配置掩码）\n"
-                   "  发布帧率上限: 仅ROS2发布生效，<=0或缺省不限流，如 10 = 最高10fps发布（采集帧率不变）\n",
-                   argv[0]);
+                   "  发布帧率上限: 仅ROS2发布生效，<=0或缺省不限流，如 10 = 最高10fps发布（采集帧率不变）\n"
+                   "  发布格式: raw=未压缩rgb8（带宽≈6MB/帧，接感知直喂）；jpeg=压缩图（缺省，录包用）\n"
+                   "  例: 3检测相机(camera_01/02/04) 10fps raw → %s 11 10 raw\n",
+                   argv[0], argv[0]);
             return 0;
         }
         // 解析命令行参数：获取通道位掩码（二进制位表示启用的通道）
@@ -89,12 +92,30 @@ int main(int argc, char *argv[])
         {
             pub_fps_cap = atoi(argv[2]);
         }
+        // 第三个可选参数：发布格式 raw=rgb8直喂 / jpeg=压缩（缺省 jpeg）
+        if (argc >= 4)
+        {
+            if (strcmp(argv[3], "raw") == 0)
+            {
+                pub_use_raw = 1;
+            }
+            else if (strcmp(argv[3], "jpeg") == 0)
+            {
+                pub_use_raw = 0;
+            }
+            else
+            {
+                printf("未知发布格式: %s（只接受 raw 或 jpeg）\n", argv[3]);
+                return -1;
+            }
+        }
     }
 #ifdef SUPPORT_ROS2
     if (pub_fps_cap > 0)
     {
         printf("publish fps cap: %d (capture fps unchanged)\n", pub_fps_cap);
     }
+    printf("publish format: %s\n", pub_use_raw ? "raw rgb8 (sensing/camera/camera_XX/image_raw)" : "jpeg compressed");
 #endif
 
 #ifdef SUPPORT_ROS1

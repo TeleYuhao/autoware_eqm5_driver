@@ -26,6 +26,9 @@ CCameraMgr::CCameraMgr(int dwPipeId, int dwVideoIndex, int dwWidth, int dwHeight
 
 #ifdef SUPPORT_JPEGENC
     m_pCamerajpeg = NULL;              // JPEG编码句柄
+#if defined(SUPPORT_ROS2)
+    m_pCameraraw = NULL;               // raw发布句柄（运行模式选 raw 时创建）
+#endif
 #endif
 
 #ifdef SUPPORT_RTSPS
@@ -75,13 +78,28 @@ bool CCameraMgr::creatHandle()
     }
 
 #ifdef SUPPORT_JPEGENC
-    /* 创建jpeg句柄（发布帧率上限来自命令行，<=0 不限流） */
+    /* 发布句柄：raw(rgb8直喂) 或 jpeg(压缩/录包)，运行模式来自命令行第3参 */
     extern int pub_fps_cap;
-    m_pCamerajpeg = new CMgrCameraJpegEnc(m_nChan, m_dwWidth, m_dwHeight, 75, pub_fps_cap, m_nCamIdx);  // 压缩质量75%
-    if (m_pCamerajpeg == nullptr)
+#if defined(SUPPORT_ROS2)
+    extern int pub_use_raw;            // 0=jpeg(缺省) 1=raw
+    if (pub_use_raw)
     {
-        debug_err("creatHandle failed, /dev/video%d\n", m_nChan);
-        return false;
+        m_pCameraraw = new CMgrCameraRaw(m_nChan, m_dwWidth, m_dwHeight, pub_fps_cap, m_nCamIdx);
+        if (m_pCameraraw == nullptr)
+        {
+            debug_err("creatHandle failed, /dev/video%d\n", m_nChan);
+            return false;
+        }
+    }
+    else
+#endif
+    {
+        m_pCamerajpeg = new CMgrCameraJpegEnc(m_nChan, m_dwWidth, m_dwHeight, 75, pub_fps_cap, m_nCamIdx);  // 压缩质量75%
+        if (m_pCamerajpeg == nullptr)
+        {
+            debug_err("creatHandle failed, /dev/video%d\n", m_nChan);
+            return false;
+        }
     }
 #endif
 
@@ -104,7 +122,10 @@ bool CCameraMgr::initHandle()
     setCamPublish();        // 设置相机数据回调
 
 #ifdef SUPPORT_JPEGENC
-    m_pCamerajpeg->Init();  // 初始化JPEG编码器
+#if defined(SUPPORT_ROS2)
+    if (m_pCameraraw) m_pCameraraw->Init();  // raw发布链（建发布者+启动发布线程）
+#endif
+    if (m_pCamerajpeg) m_pCamerajpeg->Init();  // 初始化JPEG编码器
 #endif
 
 #ifdef SUPPORT_SHOWIMG
@@ -296,8 +317,17 @@ void CCameraMgr::callbackImage(int nChan, struct timespec stTime, int nWidth, in
 #endif
 
 #ifdef SUPPORT_JPEGENC
-    /* 送入 jpeg 编码 */
-    pCamMgr->m_pCamerajpeg->Save(nChan, stTime, nWidth, nHeight, pData, nDatalen);
+    /* 送入发布链（raw: 限流+I420拷贝入池，发布线程转换发布；jpeg: 送硬件编码） */
+    if (pCamMgr->m_pCamerajpeg)
+    {
+        pCamMgr->m_pCamerajpeg->Save(nChan, stTime, nWidth, nHeight, pData, nDatalen);
+    }
+#if defined(SUPPORT_ROS2)
+    if (pCamMgr->m_pCameraraw)
+    {
+        pCamMgr->m_pCameraraw->Save(nChan, stTime, nWidth, nHeight, pData, nDatalen);
+    }
+#endif
 #endif
 
     return;
