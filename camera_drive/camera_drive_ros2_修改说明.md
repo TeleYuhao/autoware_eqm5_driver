@@ -629,6 +629,9 @@ cd ..
 ./tztek_camera.sh ros2 15 10               # 缺省 jpeg，行为与历史完全一致（录包用）
 ```
 
+**改动车机重编前的开发机自检**：`bash demo/syntax_check.sh` —— 全源码 × 5 种宏组合
+`-fsyntax-only`（x86 经 autoware 容器跑，先兜语法/头文件层错误；真编仍仅限车机）。
+
 带宽参考：rgb8 1080p ≈ 6.2MB/帧，3 路 10fps ≈ **190MB/s**（单机回环）。
 
 ### Autoware 侧切换清单（启用 raw 时一次性，未执行前别上车切换）
