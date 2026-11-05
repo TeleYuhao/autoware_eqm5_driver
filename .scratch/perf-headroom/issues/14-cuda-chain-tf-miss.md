@@ -57,3 +57,24 @@ cherry-pick）的修复对象。
 - GPU 迁移维持 **P1 长期档**：性能证据链完整（3.8×/GR3D 17.6%），
   正确性修复与 0.53 升级绑定
 - 语义逐字节对照：在正确性修复前**无意义**（输出残缺），撤销
+
+## 2026-11-06 05:55 根因精确化（终局）
+
+TF-MISS else 分支零触发 + 错误数据依旧 → 缺陷不在 lookup 失败路径。
+**第一因定位**：0.51 cuda_pointcloud_preprocessor 在
+use_3d_distortion_correction=false 配置下**不做 传感器系→base_link
+的点变换**（其 TF 仅覆盖 IMU 路径），却将输出 frame_id 改标
+base_link → concat 见 frame_id==output_frame → 按同帧跳过自身变换
+（我加的 else 永不触发是正确行为）→ base_link 语义的裁剪框
+（x∈[-1.05,3.99] 等）切在雷达本地系点上 → 远场全丢、仅存近场
+幸存者（22.6k ≈ 四路各自近场幸存者之和，与观测完全吻合）→
+残缺点云以 base_link 名义发布。concat 的 "transformed null" 刷屏
+= keep_input_frame 输出路径对部分源的次级现象。
+
+**修复定性升级**：0.51 CUDA prep 的变换结构缺口（distortion-off
+时无 传感器→base_link 变换级），修复 = 0.53 重构版或为 0.51 prep
+补变换级（上游级改动）。TF-miss else 分支保留（真 TF-miss 场景
+的兜底加固）。票名保留 historic, 缺陷主体以本节为准。
+
+**POC 终版判定不变**：性能 3.8× 实证成立；正确性受阻于该结构
+缺口；GPU 迁移 P1 长期档（与 0.53 绑定）。
