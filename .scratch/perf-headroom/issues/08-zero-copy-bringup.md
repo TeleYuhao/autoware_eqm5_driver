@@ -43,10 +43,17 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
   专用容器）——部署链比预期少一环
 
 - [x] 版本对齐：容器内重编 agnocastlib 2.3.3 与内核模块同版（本轮完成）
-- [ ] **宿主机（sudo，用户操作）**：`sudo modprobe agnocast`，确认
-      `lsmod | grep agnocast` 与 `/dev/agnocast` 出现。**容器无需任何操作**：
-      `autoware-eqm5` 是 `Privileged: true` 特权容器，/dev 与宿主机共享
-      （实测 nvhost/nvmap 全可见），模块加载后设备节点自动进容器
+- [ ] **宿主机（sudo，用户操作）**：`sudo modprobe agnocast`——**2026-11-05
+      实测失败：Exec format error**。已排除（无 sudo 侧验尸）：ELF 架构正确
+      （aarch64 relocatable）、vermagic 与运行内核逐字一致、DKMS 为升级后
+      内核(36.4.7)配套头文件所编、内核/头文件时间线自洽。DKMS 日志有一条
+      "compiler differs from the one used to build the kernel"（内核 gcc-12，
+      DKMS gcc-11）。**内核确切拒绝理由在 dmesg**：复现失败后
+      `sudo dmesg | tail -8` 抓取（预期候选：module_layout CRC 不一致 /
+      签名强制 / BTF），拿到原因再定修复（首选 `sudo dkms remove agnocast/2.3.3
+      --all && sudo dkms install agnocast/2.3.3` 全新重编重试）。**容器无需
+      任何操作**：`autoware-eqm5` 是 `Privileged: true` 特权容器，/dev 与
+      宿主机共享（实测 nvhost/nvmap 全可见），模块加载后设备节点自动进容器
 - [ ] **容器内**：`ls /dev/agnocast` 确认可见，跑 `agnocast_e2e_test`
       （已是 2.3.3）验证内核态链路通
 - [ ] 传感链切换 `agnocast_component_container_mt` + `ENABLE_AGNOCAST=1`，
