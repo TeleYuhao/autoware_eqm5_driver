@@ -44,16 +44,21 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
 
 - [x] 版本对齐：容器内重编 agnocastlib 2.3.3 与内核模块同版（本轮完成）
 - [ ] **宿主机（sudo，用户操作）**：`sudo modprobe agnocast`——**2026-11-05
-      实测失败：Exec format error**。已排除（无 sudo 侧验尸）：ELF 架构正确
-      （aarch64 relocatable）、vermagic 与运行内核逐字一致、DKMS 为升级后
-      内核(36.4.7)配套头文件所编、内核/头文件时间线自洽。DKMS 日志有一条
-      "compiler differs from the one used to build the kernel"（内核 gcc-12，
-      DKMS gcc-11）。**内核确切拒绝理由在 dmesg**：复现失败后
-      `sudo dmesg | tail -8` 抓取（预期候选：module_layout CRC 不一致 /
-      签名强制 / BTF），拿到原因再定修复（首选 `sudo dkms remove agnocast/2.3.3
-      --all && sudo dkms install agnocast/2.3.3` 全新重编重试）。**容器无需
-      任何操作**：`autoware-eqm5` 是 `Privileged: true` 特权容器，/dev 与
-      宿主机共享（实测 nvhost/nvmap 全可见），模块加载后设备节点自动进容器
+      实测失败：ENOEXEC，dmesg 定案 "disagrees about version of symbol
+      module_layout"。CRC 指纹闭环**：agnocast.ko 期望 0x25f8bfc1（NVIDIA
+      官方 36.4.7 symvers）而运行内核真实值 0x847aed5a（已加载的 TZTEK 重编
+      bridge.ko 与 TZTEK symvers 一致）——**本机运行的是 TZTEK 定制内核**
+      （/proc/version: root@tztek-Precision-Tower-5810, tztek_version
+      jp6.2_GA v6.2.1, 2025-11-24 编译；8月26 apt 升级装的 NVIDIA 官方内核
+      与头文件版本字符串相同但 CRC 不同，掩盖性极强）。
+- [x] 修复脚本已备：`~/fix_agnocast.sh`（TZTEK symvers
+      `/opt/tztek/tztek-jetson-firmware-kernel-dtb-source/Module.symvers`
+      换入 DKMS 构建用的 kernel-source 子树 → dkms 全新重编 → modprobe；
+      官方 symvers 备份为 Module.symvers.nvidia-orig，不自动恢复——本机
+      TZTEK CRC 才是真值）。**待用户 sudo bash ~/fix_agnocast.sh 执行**
+- [ ] 加载成功后：**容器内**验证 `ls /dev/agnocast`（Privileged 特权容器
+      /dev 与宿主机共享，无需重建容器）+ `agnocast_e2e_test`（已重编为
+      2.3.3）跑通内核态链路
 - [ ] **容器内**：`ls /dev/agnocast` 确认可见，跑 `agnocast_e2e_test`
       （已是 2.3.3）验证内核态链路通
 - [ ] 传感链切换 `agnocast_component_container_mt` + `ENABLE_AGNOCAST=1`，
