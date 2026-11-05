@@ -93,7 +93,14 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
       concatenate_data 等补 agnocast 发布（或升新版 autoware 的完整
       agnocast 支持/bridge）；② 相机侧 ros2_demo 的 agnocast 适配；
       ③ 届时感知/传感包统一 ENABLE_AGNOCAST=1 重编。基础设施（模块/
-      设备/用户态/heaphook/e2e）已全部就绪，上游工作完成后即可启用
+      设备/用户态/heaphook/e2e）已全部就绪，上游工作完成后即可启用。
+      **自研 patch 路线评估（2026-11-05）**：只 patch concatenate_data
+      加 agnocast 发布不够——下游 obstacle_segmentation/occupancy_grid_
+      map 均为普通 DDS 订阅，agnocast 话题对它们不可见，链式 patch 会
+      蔓延至整条感知链（concatenate_data + ground_segmentation +
+      euclidean_cluster + occupancy_grid_map + …）且永为 upstream 分叉
+      （每次 pull 重放）——维护成本不划算，**除非上游社区接受该功能的
+      PR**。近期相机链 CPU 优化走票 09（nvJPEG GPU 解码）替代
 - [x] **深层问题定位（2026-11-05）**：模块 init=live 却无任何设备注册痕迹
       （/proc/devices、/sys/class 均无）。config 对比（/proc/config.gz vs
       NVIDIA 头文件 .config）发现 **264 项差异**，致命项：运行内核
