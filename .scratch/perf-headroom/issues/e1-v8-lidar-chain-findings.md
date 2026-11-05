@@ -62,8 +62,10 @@ E1 脚本清理不完整（漏独立节点）→ v5/v6/v7 三代孤儿栈累积
 - v9 期间直测：raw_ex 6.72Hz、self_cropped/mirror_cropped 有流
   （front 裁剪链活着）→ 断点在 ring_outlier 之后的 before_sync
   （rear/left/right 无链 + front 无 ring → concat 永远凑不齐）
-- v9 probe 连相机都记 0（v8 同话题 5.66Hz）——v9 的 probe/decompress
-  也有独立问题，待查
+- v9 probe 终值修正（此前读的是运行中未刷新表）：相机 rect_color
+  4.18Hz / image_raw 3.92Hz / tracking 5.64Hz——相机链活但比 v8
+  (5.66Hz) 低 ~25%，与回放慢于实时互相纠缠；"probe 全零"系中途
+  误读，撤销该项待查
 - **结论：3/13 发射异常是雷达链断流总根因，隔离在
   tier4_sensing_component → sensing.launch.xml → lidar.launch.xml
   → pointcloud_preprocessor.launch.py 的 include/参数流里；
