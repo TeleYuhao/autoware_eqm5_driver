@@ -46,6 +46,11 @@ source install/setup.bash
 - **colcon 构建验证取真实退出码**：`colcon build | tail` 管道会吃掉退出码
   （2026-11-05 实训：宿主机首编假成功），验证须看 `echo
   ${PIPESTATUS[0]}` 或 colcon 的 "N packages failed" 行
+- **autoware 工作区（容器 /home/autoware）单包重编必须带
+  `--cmake-args -DCMAKE_BUILD_TYPE=Release`**（2026-11-05 实训：colcon
+  构建类型默认空 = -O0，agnocast 回滚时漏带该参数导致 4 个生产包无优化
+  运行，见 perf-headroom 票 11；重编后用 CMakeCache + `nm -D | grep
+  agnocast` 双验证）
 - 相机重编仅限 aarch64 车机：`cd camera_drive/demo && ./build.sh 4` → 产出 `demo/ros2_demo`；
   链接前必须先 source ROS 环境（GNU ld 靠 `LD_LIBRARY_PATH` 解析 `ament_index_cpp`
   等传递依赖，裸跑必 undefined reference 失败）
