@@ -1,28 +1,60 @@
-# 09: 相机解码链 CPU 减负——TL 重复解码去重(即时) + GPU 解码评估(降级)
+# 09: 相机解码链 CPU 减负——TL 重复解码去重(即时) + 硬件解码评估(降级)
 
 **Status:** ready-for-agent（TL 去重为 config 级，上车验证即可）
 
 **目标：** 相机 compressed 链的 5 路 OpenCV CPU 解压 @10Hz ≈ 0.7-1 核，
-分两步减负——第一步零代码去重（立即可做），第二步 GPU 解码评估（已降级）。
+分两步减负——第一步零代码去重（立即可做），第二步硬件解码评估（已降级）。
 
-## 2026-11-05 探针结论（二次修正版）：解码硬件引擎在, 缺公开用户态接口
+## 2026-11-05 探针结论（三次修正版）：第四层 API 存在且样例本机跑通, 但开销超标为负收益
 
-- 宿主机 `libnvjpeg.so`（nvidia-l4t-multimedia 包）符号表为 jinit_*/jcopy_*
-  家族——libjpeg 架构 CPU 软件解码库（NVIDIA Tegra 构建），非 GPU 解码器；
-  CUDA 工具链（容器 12.6）不含 nvJPEG
-- **NVJPG 硬件引擎实况（二次修正）**：Orin SoC 的 **2 个 NVJPG 引擎硬件
-  在、内核驱动在且绑定**——`/sys/bus/platform/devices/{15380000,15540000}.
-  nvjpg` → driver=`tegra-nvjpg`（DT: nvidia,tegra234-nvjpg），固件
-  nvjpg.bin 在。**2026-11-05 早前"TZTEK 内核无驱动"的结论有误**（当时只查
-  modules.builtin//proc/devices，platform 驱动不产生模块文件，绑定状态须查
-  sysfs driver 符号链接）
-- **缺口在用户态**：JP6 多媒体 API 官方样例 `06_jpeg_decode` 用的
-  `NvJpegDecoder` 自述为 libjpeg API CPU 解码（自带 libjpeg-8b）——硬件
-  引擎在 JP6 没有公开稳定的用户态解码接口（新栈 nvmedia/nvImageCodec 属
-  vendor/新版本范围）
-- **结论：GPU/硬件解码在本机当前栈无现成可用组件，降级为"长期评估"**；
-  可评估项：NVIDIA nvImageCodec（Jetson 支持待确认）/ OpenCV CUDA 重编。
-  根治仍是 raw+agnocast（票 08 upstream 路线，raw = 无需解码）
+四层证据链：硬件引擎✓ 内核驱动✓ 固件✓ **用户态 API 在**（"缺用户态 API"
+的绝对化结论再次修正）：
+
+- **libnvjpeg.so 可用，官方样例本机编译零改动跑通**：`06_jpeg_decode`
+  链接 `-lnvjpeg`（Rules.mk），两种模式 50/10 次解码全绿。它**不是纯 CPU
+  库**：NEEDED 依赖 libnvrm_host1x（host1x 命令流——NVJPG 引擎通道机制）+
+  libnvvic（VIC 硬件做 YUV→RGB）+ libnvrm_mem/surface（硬件缓冲）；
+  libjpeg-8b 头文件内含 `jpeg_tegra_mgr` Tegra 加速结构；
+  decodeToFd 用 `cinfo.pVendor_buf` 挂 vendor 硬件路径。
+  **早前"符号表 jinit_*/jcopy_ = 纯 CPU"判断方法有误**——符号名是 libjpeg
+  ABI 结构，不是实现位置的证据；库的性质要看 NEEDED 依赖链
+- **NvMedia IJPD 全套导出在本机**：libnvmedia.so 前端 + libnvmedia_ijpd_sci.so
+  后端导出 NvMediaIJPDCreate/Render/RenderYUV/Resize + NvSciBuf/NvSciSync
+  全套——但 **nvmedia 头文件本机不存在**（/usr/include 与 multimedia API
+  树均无），直接集成需先取头文件
+- **GStreamer nvjpegdec**：TZTEK 镜像未装 nvidia-l4t-gstreamer（gst-inspect
+  查无此元素，只有 Ubuntu 原生插件；plugins-bad 为 Ubuntu 1.20.3 原版）；
+  但 NVIDIA r36.4 apt 源已配置，`nvidia-l4t-gstreamer 36.4.7` 可直接 apt
+  安装 → 装完半天可测
+- **nvImageCodec**：宿主机/容器均无，jetson 源也无该包，需外部获取验证
+- 考据修正：06_jpeg_decode 走 **libjpeg ABI → libnvjpeg**，非 NvMedia IJPD
+  （Makefile `-lnvjpeg` 实证；NVIDIA 2016-2024 原版样例，非 TZTEK 替换）
+- **NVJPG 硬件引擎实况（二次修正维持）**：Orin SoC 的 2 个 NVJPG 引擎
+  硬件在、内核驱动在且绑定（`/sys/bus/platform/devices/{15380000,15540000}.
+  nvjpg` → driver=tegra-nvjpg）。platform 驱动不产生模块文件，绑定状态须查
+  sysfs driver 符号链接，勿只查 modules.builtin//proc/devices
+
+**实测基准（~/nvjpeg_test，PIL=libjpeg-turbo 纯 CPU 基线 vs 官方样例）**：
+
+| 图像 | PIL CPU | libnvjpeg fd (user+sys) | wall |
+|---|---|---|---|
+| 1080p（1.3MB jpg） | 22.8ms/帧 | 2.5+60 ≈ 62.5ms | 68ms |
+| 12MP（6.2MB jpg） | 120ms/帧 | 8+81 ≈ 89ms | 119ms |
+
+- user 时间极小 + sys 随尺寸缓增（60→81ms）→ 像素活不在 CPU（hw 特征
+  成立），但**内核侧机制开销 ~60-80ms/帧吃掉全部硬件收益**
+- 换算 5 路相机@10Hz：CPU 解码 ≈1.1 核 → libnvjpeg 路径 ≈3.1 核 =
+  **负收益约 -2 核**（除非缓冲池化消掉每帧机制开销，属自研集成）
+- tegrastats（Orin JP6）无 NVJPG 字段，引擎占用不可直接观测；结论以
+  CPU 计费为准（计费口径恰是我们要优化的东西）
+
+**修正后的出路排序（验证成本升序）**：
+1. 用户 sudo `apt install nvidia-l4t-gstreamer` → `gst-launch-1.0 ...
+   nvjpegdec` 测 CPU（其 Jetson 后端为 NvMedia 系，可能绕开 libnvjpeg
+   机制开销；装包半天+测试半天）
+2. 外部获取 nvImageCodec aarch64 包验证（半天）
+3. NvMedia IJPD 直连（需先取头文件 + 自研集成；数天）
+4. libnvjpeg 缓冲池化自研集成（消每帧 alloc/sync 开销；数天，收益不确定）
 
 ## 第一步（零代码，config 级）：TL 重复解码去重
 
@@ -40,10 +72,10 @@
 - [ ] 上车验证红绿灯识别输出与实际灯色一致（输入同名化后理论零差异）
 - [ ] tegrastats 对照解压 CPU 下降
 
-## 第二步（长期评估）：GPU 解码
+## 第二步（长期评估）：硬件解码
 
-见上方探针结论——无现成组件。可选评估项：OpenCV CUDA imgcodecs（需
-opencv_contrib CUDA 重编）/ NVIDIA nvImageCodec（需确认 Jetson 支持）。
-真正的根治是 raw+agnocast（票 08 upstream 路线）。
+见上方探针结论与出路排序——API 在、样例通，但现成路径开销超标；
+近期 CPU 减负仍走第一步 TL 去重。根治不变：raw+agnocast（票 08
+upstream 路线，raw = 无需解码）。
 
-## Blocked by: 无（第一步立即可做，上车验证）
+## Blocked by: 无（第一步立即可做，上车验证；第二步出路 1 待用户 sudo 装包）
