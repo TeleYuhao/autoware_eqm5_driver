@@ -60,3 +60,34 @@ start_all_sensors.sh   # 或既有整栈流程, tegrastats 组件已内置自动
   presence_required=false（备份 cyclonedds.xml.bak-20261106，校验 0 错误行）
 - 生效于下次栈启动；回滚 = cp 备份回原文件
 - 台架 A/B 依据：票 10（饿死 10→0、cyclic 长尾 24×）
+
+## 出车执行卡（命令序列）
+
+**出发前（安全员在位）**
+```bash
+sudo -v                                    # 缓存凭据(供 tztek_camera.sh)
+bash start_all_sensors.sh                  # 全传感器 + tegrastats 自动采集
+ls -la sensor_logs/tegra_*.log | tail -1   # 确认采集文件在增长
+```
+**行驶 20-30 分钟正常道路**（tegrastats 全程自动）
+
+**停车顺带项**
+```bash
+sudo tztek_camera.sh init                  # 10Hz 触发生效
+sudo tztek-jetson-tool-camera-no-show 0 1920 1080   # 直读帧率, 应显示 10.00 fps
+# INS 授时: 看 sensor_logs 里 ins 链路统计 gps_stamp_fallback 增长率
+```
+
+**返回后**
+```bash
+# 停止采集, 保留 sensor_logs/ 全部文件供回收分析
+```
+
+**回滚预案（DDS 变体若引发异常）**
+```bash
+cp /home/nvidia/autoware/cyclonedds.xml.bak-20261106 /home/nvidia/autoware/cyclonedds.xml
+# 重启栈即回默认 DDS 行为
+```
+
+**回机房分析入口**：真车 tegrastats vs 回放态 L1 对照 → 定版优化路线
+（闭合票 10/02；INS 复测入票 06）
