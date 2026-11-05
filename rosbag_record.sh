@@ -47,10 +47,23 @@ source "$WS_DIR/install/setup.bash"
 set -u
 # 修复: 这个纯消息包因 .catkin 布局未被 setup.bash 链入 AMENT_PREFIX_PATH,
 # 缺了会导致录包器报 "unknown type" 而丢弃 /actuator
-# （2026-10-29 换官方 ARS408 驱动后雷达话题为 radar_msgs/RadarTracks，系统包自带）
 for p in common_msgs_humble; do
     [ -d "$WS_DIR/install/$p" ] && export AMENT_PREFIX_PATH="$WS_DIR/install/$p:$AMENT_PREFIX_PATH"
 done
+
+# 消息类型预检: radar_msgs/can_msgs 是宿主机 apt 包(容器里有、宿主机未必),
+# 缺了录包器会静默丢弃 /sensing/radar/* 两路话题(2026-11-04 实录踩坑)
+MISSING_PKGS=""
+for p in radar_msgs can_msgs; do
+    ros2 pkg prefix "$p" >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS $p"
+done
+if [ -n "$MISSING_PKGS" ]; then
+    echo "ERROR: 以下消息包在当前环境解析不到:$MISSING_PKGS"
+    echo "       录包器将丢弃 /sensing/radar/front|rear/objects 与 /sensing/radar/can_raw!"
+    echo "       修复(宿主机): sudo apt install ros-humble-radar-msgs ros-humble-can-msgs"
+    echo "       (容器内已自带; 若在容器外录包请先在宿主机装齐)"
+    exit 1
+fi
 
 TOPICS=(
     /sensing/lidar/front/pointcloud_raw_ex
