@@ -48,13 +48,20 @@
 - tegrastats（Orin JP6）无 NVJPG 字段，引擎占用不可直接观测；结论以
   CPU 计费为准（计费口径恰是我们要优化的东西）
 
-**修正后的出路排序（验证成本升序）**：
-1. 用户 sudo `apt install nvidia-l4t-gstreamer` → `gst-launch-1.0 ...
-   nvjpegdec` 测 CPU（其 Jetson 后端为 NvMedia 系，可能绕开 libnvjpeg
-   机制开销；装包半天+测试半天）
-2. 外部获取 nvImageCodec aarch64 包验证（半天）
-3. NvMedia IJPD 直连（需先取头文件 + 自研集成；数天）
-4. libnvjpeg 缓冲池化自研集成（消每帧 alloc/sync 开销；数天，收益不确定）
+**2026-11-05 晚：出路 1/4 已实测，路线定案关闭**：
+
+- nvidia-l4t-gstreamer 已装：nvjpegdec 元素在（2014 年 v1.2.3 私有插件），
+  但实测**不产帧**（"no valid frames found"，GST_DEBUG=5 无任何 decode
+  日志）；且其链接后端仍是同一 libnvjpeg.so（非独立 NvMedia 后端）——
+  即便能跑也无新收益。插件判定不可用；nvvidconv 不支持系统内存输出
+- 并发判别（单进程 100 帧 vs 4 进程×25 帧）：聚合吞吐 2.6×（硬件引擎
+  确在并行工作），但**每帧 CPU 60.5ms → 94ms**（sys 内核侧串行化）——
+  5 路@10Hz 多相机场景机制开销更恶化，硬件路径对相机负载绝对负收益
+- **定案：本机栈上 JPEG 硬件解码全路线 CPU 负收益（单路已 3×差），关闭**。
+  引擎/驱动/固件全在，但每帧 ~60-90ms sys 机制开销高于它替代的 CPU 解码
+  （~21ms）。可能根源在 TZTEK 内核/驱动构建差异（stock JP6 或有不同），
+  属 vendor 提供范畴。复现资产：~/nvjpeg_test/（96MB 样例工程，可删）
+- 唯一正收益路线不变：raw+agnocast（票 08）——raw 流根本不需要解码
 
 ## 第一步（零代码，config 级）：TL 重复解码去重
 
@@ -78,4 +85,4 @@
 近期 CPU 减负仍走第一步 TL 去重。根治不变：raw+agnocast（票 08
 upstream 路线，raw = 无需解码）。
 
-## Blocked by: 无（第一步立即可做，上车验证；第二步出路 1 待用户 sudo 装包）
+## Blocked by: 无（第一步立即可做，上车验证；第二步已定案关闭）
