@@ -63,11 +63,15 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
       /dev/agnocast` 或启动时补 mknod**
 - [x] 宿主机开机自动加载：**待做**——`echo agnocast | sudo tee
       /etc/modules-load.d/agnocast.conf`（重启后需手动 modprobe 的现状）
-- [ ] **Rust heaphook 缺失（e2e 的最后一块）**：agnocast 零拷贝靠
-      `LD_PRELOAD=libagnocast_heaphook.so` 拦截 malloc 分配共享内存，容器
-      无 Rust 工具链无法编（heaphook 是 Cargo 项目，源码在 agnocast 仓库
-      agnocast_heaphook/）。补 Rust 工具链后编译 + LD_PRELOAD 跑
-      test_talker/test_listener 对 → e2e 闭环
+- [x] **Rust heaphook 编译 + e2e 闭环（2026-11-05 完成）**：容器装 cargo
+      1.75（apt），heaphook（Cargo 项目，依赖 libc+rlsf）编译成功——注意其
+      `.cargo/config.toml` 指向不存在的 vendor/ 目录，临时移开走 crates.io
+      后恢复。产品部署路径
+      `install/agnocastlib/lib/libagnocast_heaphook.so`。**e2e 全绿**：官方
+      `launch_test test_1to1.py`（节点必须跑在 agnocast_component_container
+      里，LD_LIBRARY_PATH 需含 agnocastlib/lib 供裸名 heaphook 解析）——
+      test_pub/test_sub/test_ros2_sub 三项 OK，零拷贝收发断言通过。
+      **裸跑两个进程会 0 收发（缺容器执行环境），勿再踩**
 - [ ] 传感链切换 `agnocast_component_container_mt` + `ENABLE_AGNOCAST=1`，
       验证 concat→perception 跳零拷贝生效 + tegrastats 对照量化
 - [x] **深层问题定位（2026-11-05）**：模块 init=live 却无任何设备注册痕迹
