@@ -110,6 +110,16 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
 - 硬件接口约定：雷达网段 192.168.10.0/24（主机 `eno1`=192.168.10.88，UDP 端口
   2001/3001/4001/5001）；INS 串口 `/dev/ttysWK1`；底盘 `can0`@500 kbit/s；
   相机 `/dev/video*`
+- **TZTEK 定制内核的 DKMS 模块编译**：车机运行内核是 TZTEK 定制版
+  （`/proc/version` 含 `tztek_version`），与 apt 升级的 NVIDIA 官方内核
+  **版本字符串相同但符号 CRC/结构体布局不同**。任何 DKMS 第三方模块必须：
+  ①用 TZTEK symvers（`/opt/tztek/tztek-jetson-firmware-kernel-dtb-source/
+  Module.symvers`）换入头文件包 `3rdparty/canonical/linux-jammy/kernel-source/`
+  子树的 `Module.symvers`；②按 TZTEK 运行内核 config（`/proc/config.gz`，
+  已备份 `~/tztek_kernel.config`）在子树里 `make syncconfig` 重生成
+  autoconf.h——**只换 symvers 不对齐 config 会静默产生内存破坏**
+  （device_create 失败即症状，2026-11-05 agnocast 实证）。参考
+  `~/fix_agnocast_v2.sh` 与零拷贝票 08
 - `src/eqm5_ins570d/README.md` 引用的 `asensing_ros_driver/` 协议表在本仓库
   **之外**；仓库内协议权威以 `ins570d_protocol.h` 的注释为准
 - 在 `set -u` 的脚本里 source ROS setup.bash 前需临时 `set +u`（见

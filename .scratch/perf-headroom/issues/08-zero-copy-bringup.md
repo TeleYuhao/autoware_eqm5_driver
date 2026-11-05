@@ -51,12 +51,25 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
       （/proc/version: root@tztek-Precision-Tower-5810, tztek_version
       jp6.2_GA v6.2.1, 2025-11-24 编译；8月26 apt 升级装的 NVIDIA 官方内核
       与头文件版本字符串相同但 CRC 不同，掩盖性极强）。
-- [x] 修复脚本已备：`~/fix_agnocast.sh`（TZTEK symvers
-      `/opt/tztek/tztek-jetson-firmware-kernel-dtb-source/Module.symvers`
-      换入 DKMS 构建用的 kernel-source 子树 → dkms 全新重编 → modprobe；
-      官方 symvers 备份为 Module.symvers.nvidia-orig，不自动恢复——本机
-      TZTEK CRC 才是真值）。**已执行：CRC 问题解决，模块以 signature taint
-      方式加载成功——但暴露深层问题（见下）**
+- [x] **修复全链完成（2026-11-05）**：v2 脚本（config 对齐 + syncconfig +
+      DKMS 重编）执行成功——模块加载、`/dev/agnocast`（major 451）出现。
+      v1 的"init=live 但设备静默消失"之谜同时告破：LOCKDEP 偏移错误使
+      device_create 内部损坏，config 对齐后 device_create 立即正常（反证
+      根因分析正确）
+- [x] **内核 ABI 实证**：容器内直调 wrapper 的
+      `get_agnocast_topics`（open→ioctl GET_TOPIC_LIST）成功，内核返回
+      话题数 0（无节点发布，正确）。容器侧 `/dev/agnocast` 为手动 mknod
+      （c 451,0）——**容器重启后节点消失，需重建容器加 `--device
+      /dev/agnocast` 或启动时补 mknod**
+- [x] 宿主机开机自动加载：**待做**——`echo agnocast | sudo tee
+      /etc/modules-load.d/agnocast.conf`（重启后需手动 modprobe 的现状）
+- [ ] **Rust heaphook 缺失（e2e 的最后一块）**：agnocast 零拷贝靠
+      `LD_PRELOAD=libagnocast_heaphook.so` 拦截 malloc 分配共享内存，容器
+      无 Rust 工具链无法编（heaphook 是 Cargo 项目，源码在 agnocast 仓库
+      agnocast_heaphook/）。补 Rust 工具链后编译 + LD_PRELOAD 跑
+      test_talker/test_listener 对 → e2e 闭环
+- [ ] 传感链切换 `agnocast_component_container_mt` + `ENABLE_AGNOCAST=1`，
+      验证 concat→perception 跳零拷贝生效 + tegrastats 对照量化
 - [x] **深层问题定位（2026-11-05）**：模块 init=live 却无任何设备注册痕迹
       （/proc/devices、/sys/class 均无）。config 对比（/proc/config.gz vs
       NVIDIA 头文件 .config）发现 **264 项差异**，致命项：运行内核
