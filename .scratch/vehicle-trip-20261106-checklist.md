@@ -41,3 +41,16 @@ start_all_sensors.sh   # 或既有整栈流程, tegrastats 组件已内置自动
 ## 6. 数据回收（回办公室后）
 - 全部日志/log 拷回；cam_cfg.ini 内容记录到 R1/m3-04 票据
 - 基线数据回填票 02/06/07 + 优化报告 §2.4
+
+## ③ 破案结果（2026-11-06 06:50 本机完成，无需出车）
+
+**7 路映射权威 = camera_drive/cfg/hb_j5dev.json port 表**：
+- 7 路全配置：port_0/1/2/3/4/6/7（port_5 空），传感器 **ovx3cstd**（豪威 OX3C，
+  非 imx185——内核探针名是 DT 模板假象；亦非 cam_cfg.ini 的 ar0231——
+  该文件是出厂模板且 jetson-cam-cfg.service inactive 未参与）
+- **fps=10 已在 SDK 配置层全表生效**（与 trig_fps 编辑互证）
+- SDK 编号：camera_%02d = 通道号+1（camera_publish.cpp:118）→ 按端口序
+  camera_04=port_3、camera_02=port_1、camera_01=port_0
+- **TL 接线判定**：overlay 的 TL=camera_04+02 与端口序自洽；最终以出图
+  实景终验（保留在上车清单）
+- cam_cfg.ini/jetson-cam-cfg.service 结论：出厂模板+未参与，排除
