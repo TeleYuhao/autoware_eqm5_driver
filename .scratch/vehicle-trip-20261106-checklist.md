@@ -54,3 +54,9 @@ start_all_sensors.sh   # 或既有整栈流程, tegrastats 组件已内置自动
 - **TL 接线判定**：overlay 的 TL=camera_04+02 与端口序自洽；最终以出图
   实景终验（保留在上车清单）
 - cam_cfg.ini/jetson-cam-cfg.service 结论：出厂模板+未参与，排除
+## ① DDS 合并（2026-11-06 07:00 本机已完成）
+
+- 生产 cyclonedds.xml 已合并 FragmentSize 32kB + WhcHigh 8MB + eno1
+  presence_required=false（备份 cyclonedds.xml.bak-20261106，校验 0 错误行）
+- 生效于下次栈启动；回滚 = cp 备份回原文件
+- 台架 A/B 依据：票 10（饿死 10→0、cyclic 长尾 24×）
