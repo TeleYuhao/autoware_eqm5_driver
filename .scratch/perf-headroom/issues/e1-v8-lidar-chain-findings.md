@@ -97,3 +97,36 @@ processing 停顿是新观察项（allocator？四云对齐瞬时负载？），
 
 **票 12 CUDA POC 启动**：三 patch 已应用至 universe 源树（13157/13287/
 13318 顺序叠加，git apply 干净），Release 重建进行中。
+
+## 2026-11-06 04:35-05:10 L1 定版对照（干净机 × 2：CPU 链 vs CUDA 链，同 bag 同方法）
+
+TF 根因修复后（L1 脚本加 robot_state_publisher 块），两链先后实测：
+
+| 指标 | CPU 链（13 节点） | CUDA 链（5 节点+TF） |
+|---|---|---|
+| bag 播放 | 597s 实时 | 597s 实时 |
+| 拼接输出 | **7.18Hz**（4307 条） | **8.56Hz**（output_info 85 帧窗，匹配率 93%） |
+| 容器 CPU | **0.945 核**（采样器修正后真值） | **0.247 核** |
+| GR3D GPU | ~2% | **17.6%** |
+| 全机 CPU | 16.6%（~2 核） | **9.7%（~1.2 核）** |
+| 节点异常 | 0 | 0 |
+| processing 停顿 | 8.23ms 均值（2.7s 怪兽消失=污染时代产物） | 未测(下轮) |
+
+**每输入云消息计费：CPU ≈25.7 core-ms/条 vs CUDA ≈6.7 core-ms/条 = 3.8× 降耗实证。**
+
+- CUDA output_info 实测: 4 路 source 全部 frame_id=base_link + status=0(OK)
+  ——GPU 拼接端到端功能正确
+- 采样器已修正(精确 exec 路径匹配); 此前 0.47 核为错误 PID 空值, 0.945
+  才是 CPU 链真值; L1-CUDA 首跑 0.146 核为无 TF 空转, 均作废
+- **TF 根因通用**: CPU 链与 CUDA 链的回放都需要 TF 提供方, 两个脚本
+  已内置 robot_state_publisher 块
+- 资产: /home/nvidia/cuda_poc/(launch.py+param.yaml) +
+  cuda_poc_patches/(三 patch) + l1_cuda_replay.sh(计费回放脚本)
+
+## 结论（票 12 POC 验收）
+
+CUDA 传感链在干净受控环境: **CPU 降耗 3.8×、GPU 利用 5.7%→17.6%、
+吞吐不低于 CPU 链、零异常**——GPU 迁移的可行性获得第一份完整实证。
+POC 收尾残留: ①输出点数与 CPU 链逐字节对照(语义等价性); ②L2 层
+(加感知下游)验证 cuda_blackboard 消费; ③上车形态评估(全栈并发竞争
+环境下的表现, 参考全栈发射异常票)。
