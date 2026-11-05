@@ -61,8 +61,8 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
       话题数 0（无节点发布，正确）。容器侧 `/dev/agnocast` 为手动 mknod
       （c 451,0）——**容器重启后节点消失，需重建容器加 `--device
       /dev/agnocast` 或启动时补 mknod**
-- [x] 宿主机开机自动加载：**待做**——`echo agnocast | sudo tee
-      /etc/modules-load.d/agnocast.conf`（重启后需手动 modprobe 的现状）
+- [x] 宿主机开机自动加载：`/etc/modules-load.d/agnocast.conf` 已落
+      （2026-11-05，重启后 systemd 自动 modprobe）
 - [x] **Rust heaphook 编译 + e2e 闭环（2026-11-05 完成）**：容器装 cargo
       1.75（apt），heaphook（Cargo 项目，依赖 libc+rlsf）编译成功——注意其
       `.cargo/config.toml` 指向不存在的 vendor/ 目录，临时移开走 crates.io
