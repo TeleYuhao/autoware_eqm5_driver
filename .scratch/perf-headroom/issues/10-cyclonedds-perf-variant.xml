@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain Id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface name="lo" presence_required="true"/>
+        <NetworkInterface name="eno1" presence_required="false"/>
+      </Interfaces>
+      <AllowMulticast>default</AllowMulticast>
+      <MaxMessageSize>64000B</MaxMessageSize>
+      <FragmentSize>32kB</FragmentSize>
+      <EnableMulticastLoopback>true</EnableMulticastLoopback>
+    </General>
+    <Internal>
+      <Watermarks>
+        <WhcHigh>8MB</WhcHigh>
+      </Watermarks>
+    </Internal>
+    <Discovery>
+      <MaxAutoParticipantIndex>1000</MaxAutoParticipantIndex>
+    </Discovery>
+  </Domain>
+</CycloneDDS>
