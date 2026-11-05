@@ -34,15 +34,22 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
 **现状盘点（2026-11-05）：**
 - 内核模块：✅ 已 DKMS 编译安装（宿主机 `agnocast-kmod-v2.3.3`，
   `/lib/modules/.../updates/dkms/agnocast.ko`），未加载
-- 用户态：⚠️ 容器有 agnocastlib/**2.1.2**、ros2agnocast、autoware_agnocast_wrapper、
-  e2e 测试——**与内核模块 2.3.3 版本错位**，ioctl ABI 不匹配
-- agnocastd：❌ 宿主机与容器均未见二进制/包
+- 用户态：✅ **已对齐 2.3.3**（本轮完成）——`/home/autoware/src/middleware/
+  external/agnocast` checkout `2.3.3` tag，8 包重编（agnocast/agnocastlib/
+  agnocast_ioctl_wrapper/agnocast_components/cie×2/ros2agnocast/e2e）+
+  autoware_agnocast_wrapper 重编，全绿；链接面扫描证实整个 Autoware 安装树
+  只有 agnocast 自带样例链接 libagnocast，升级零爆炸半径
+- agnocastd：**2.3.x 已移除**（无需守护进程，改用 agnocast_component_container_mt
+  专用容器）——部署链比预期少一环
 
-- [ ] 版本对齐：容器内重编 agnocastlib 2.3.x（与内核模块同版），或反向降
-      模块——前者对（模块新版本含修复）
-- [ ] `sudo modprobe agnocast` 加载模块 + 起agnocastd（sudo，用户操作）
-- [ ] 容器内跑 `agnocast_e2e_test` 验证内核态链路通
-- [ ] `ENABLE_AGNOCAST=1` 启动 Autoware，验证 concat→perception 跳零拷贝生效
+- [x] 版本对齐：容器内重编 agnocastlib 2.3.3 与内核模块同版（本轮完成）
+- [ ] **上车（sudo，用户操作）**：`sudo modprobe agnocast`，确认
+      `lsmod | grep agnocast` 与 `/dev/agnocast` 出现
+- [ ] **容器设备透传**：现容器创建时无 `/dev/agnocast` 映射——重建容器加
+      `--device /dev/agnocast`（保留现有挂载），或宿主机 nsenter 绑挂
+- [ ] 容器内跑 `agnocast_e2e_test`（已是 2.3.3）验证内核态链路通
+- [ ] 传感链切换 `agnocast_component_container_mt` + `ENABLE_AGNOCAST=1`，
+      验证 concat→perception 跳零拷贝生效
 - [ ] tegrastats 对照量化
 
 ## Blocked by: 上车/台架（第一步）；sudo（第二步模块加载）
