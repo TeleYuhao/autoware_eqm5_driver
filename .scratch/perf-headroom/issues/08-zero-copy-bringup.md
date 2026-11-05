@@ -55,7 +55,24 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
       `/opt/tztek/tztek-jetson-firmware-kernel-dtb-source/Module.symvers`
       换入 DKMS 构建用的 kernel-source 子树 → dkms 全新重编 → modprobe；
       官方 symvers 备份为 Module.symvers.nvidia-orig，不自动恢复——本机
-      TZTEK CRC 才是真值）。**待用户 sudo bash ~/fix_agnocast.sh 执行**
+      TZTEK CRC 才是真值）。**已执行：CRC 问题解决，模块以 signature taint
+      方式加载成功——但暴露深层问题（见下）**
+- [x] **深层问题定位（2026-11-05）**：模块 init=live 却无任何设备注册痕迹
+      （/proc/devices、/sys/class 均无）。config 对比（/proc/config.gz vs
+      NVIDIA 头文件 .config）发现 **264 项差异**，致命项：运行内核
+      **CONFIG_LOCKDEP=y**（改变 spinlock/mutex 等结构体布局）而头文件
+      config 无；运行内核 **CONFIG_KPROBES=y**（agnocast exit hook 用
+      tracepoint）头文件 config 无。symvers 换血只对齐符号 CRC，头文件
+      内联的结构体偏移全错 = 内存破坏级（device_create 静默失败即是症状）。
+      **symvers 换血方案判定不安全，已弃用**
+- [x] v2 修复脚本已备：`~/fix_agnocast_v2.sh`（卸载旧模块 → 构建树 .config
+      替换为 TZTEK 运行内核 config（备份 ~/tztek_kernel.config）→
+      `make modules_prepare` → DKMS 重编（TZTEK symvers 复检换入）→ 加载
+      验证）。**待用户 sudo bash ~/fix_agnocast_v2.sh 执行**
+- [ ] **上车（sudo，用户操作）**：`sudo modprobe agnocast`，确认
+      `lsmod | grep agnocast` 与 `/dev/agnocast` 出现。**容器无需任何操作**：
+      `autoware-eqm5` 是 `Privileged: true` 特权容器，/dev 与宿主机共享
+      （实测 nvhost/nvmap 全可见），模块加载后设备节点自动进容器
 - [ ] 加载成功后：**容器内**验证 `ls /dev/agnocast`（Privileged 特权容器
       /dev 与宿主机共享，无需重建容器）+ `agnocast_e2e_test`（已重编为
       2.3.3）跑通内核态链路
