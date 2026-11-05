@@ -7,15 +7,17 @@
 #   ./rosbag_record.sh /media/ssd/demo    # 指定输出目录
 #   ./rosbag_record.sh auto 600           # 自动命名, 录 600 秒自动停止
 #
-# 录制内容(25 个话题):
+# 录制内容(26 个话题):
 #   4× 激光雷达 pointcloud_raw_ex(Autoware 预处理输入)
 #   IMU(/sensing/imu/imu_data, twist) + GNSS(fix, heading_deg)
 #   底盘 /actuator
 #   毫米波 front/rear ×objects(RadarTracks) + can_raw 原始帧
 #   7× 相机 image/compressed + 6× camera_info(camera_07 无内参)
 #
-# 磁盘占用参考(2026-10-22 实测带宽): 合计 ~230 MB/s ≈ 0.8 TB/小时
-#   激光雷达 ~195 MB/s(4×49) | 相机 ~36 MB/s(7×5.1) | 其余可忽略
+# 磁盘占用参考(2026-10-22 bag 实测: 40GiB/5.4min): 合计 ~127 MB/s ≈ 0.45 TB/小时
+#   点云约占 3/4 | 相机约占 1/4 | 其余可忽略
+#   丢帧判据(10-22 当天全栈同跑, 丢帧实为 CPU 竞争所致): 采集时勿起全栈;
+#   录完核对 bag info 各路 count/duration: lidar/camera 应 ≥9Hz, 明显偏低即丢帧
 #
 # 说明:
 #   - mcap 存储(单文件, 车机已装插件), 512MB 写盘缓冲, 4GB 自动分片
@@ -36,7 +38,7 @@ mkdir -p "$(dirname "$BAG_DIR")"
 # 磁盘余量预检
 FREE_GB=$(df -BG --output=avail "$(dirname "$BAG_DIR")" | tail -1 | tr -dc '0-9')
 if [ "$FREE_GB" -lt 100 ]; then
-    echo "WARN: 目标磁盘仅剩 ${FREE_GB}GB, 全量录制约 0.8TB/小时, 请确认!"
+    echo "WARN: 目标磁盘仅剩 ${FREE_GB}GB, 全量录制约 0.45TB/小时, 请确认!"
 fi
 
 set +u
@@ -59,6 +61,7 @@ TOPICS=(
     /sensing/imu/twist
     /sensing/gnss/fix
     /sensing/gnss/heading_deg
+    /ins570d/heading_deg   # ins570d_node 用相对名发布, 未重映射(README 待修项); /sensing/gnss/heading_deg 实录 0 条
     /actuator
     /sensing/radar/front/objects
     /sensing/radar/rear/objects
