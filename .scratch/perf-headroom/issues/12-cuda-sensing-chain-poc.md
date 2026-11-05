@@ -1,6 +1,6 @@
 # 12: R6——CUDA 传感链台架 POC（4×cuda_pointcloud_preprocessor → cuda concat → ground_segmentation_cuda）
 
-**Status:** ready-for-bench（硬前置全部清零，待台架窗口；收益未知——无 Orin 官方实测）
+**Status:** POC 实测完成（2026-11-06 凌晨）——**CPU 降耗 3.8×、GPU 5.7%→17.6%、吞吐不低于 CPU 链、四路 status=0 端到端正确**。数据见 e1-v8-lidar-chain-findings.md 的 L1 定版对照节。残留: ①输出语义逐字节对照; ②L2(加感知下游 cuda_blackboard 消费)验证; ③上车形态(全栈并发)评估。
 
 **目标：** 验证 CUDA 拼接链在本车 4 雷达负载下的真实 CPU 收益与功能等价性，
 替代 CPU 17 组件链（4×[crop×2→畸变→ring_outlier] + concatenate_data）。
