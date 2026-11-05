@@ -1,39 +1,41 @@
-# 09: CUDA nvJPEG GPU 解码替代 OpenCV CPU 解压——省 ~1 核的独立路径
+# 09: 相机解码链 CPU 减负——TL 重复解码去重(即时) + GPU 解码评估(降级)
 
-**Status:** ready-for-agent（首个任务 = 可行性探针，宿主机可做，无 sudo）
+**Status:** ready-for-agent（TL 去重为 config 级，上车验证即可）
 
-**目标：** 相机 compressed 链的 5 路 OpenCV CPU 解压（检测 3 路 + TL 2 路，
-1080p @10Hz）≈ **1 核 CPU**，换成 GPU 解码（CUDA nvJPEG）回收。链路结构
-与带宽完全不动（compressed 15MB/s 保持），与 raw+agnocast 路线（需
-upstream，票 08）互斥不冲突——本票是**见效快的 B 计划**。
+**目标：** 相机 compressed 链的 5 路 OpenCV CPU 解压 @10Hz ≈ 0.7-1 核，
+分两步减负——第一步零代码去重（立即可做），第二步 GPU 解码评估（已降级）。
 
-## 事实基础（2026-11-05 实查）
+## 2026-11-05 探针结论：GPU 解码路线降级
 
-- 宿主机 `/usr/lib/aarch64-linux-gnu/nvidia/libnvjpeg.so` 存在（nvidia-l4t
-  deb 系列带入，归属包待 dpkg -S 确认）
-- **容器 CUDA 12.6 无 libnvjpeg**（Jetson CUDA 工具链不含 nvJPEG）
-- TZTEK 内核无 nvjpg 硬件引擎驱动（票 08 实测）——libnvjpeg 若是硬件引擎
-  前端则同样死路；若是 CUDA 核解码模式则可行
-- 当前解压成本基线：15Hz 时 3 路 ≈ 1+ 核（厂商文档自述）；10Hz 后 5 实例
-  ≈ 0.7-1 核
+- 宿主机 `libnvjpeg.so`（nvidia-l4t-multimedia 包）符号表为 jinit_*/jcopy_*
+  家族——**是 libjpeg 架构的 CPU 软件解码库（NVIDIA Tegra 优化构建），不是
+  GPU/CUDA 解码器**；跨容器替换使用既脆弱且收益存疑（与 OpenCV 内置
+  libjpeg-turbo 同为 SIMD 优化实现）
+- CUDA 工具链（容器 12.6）不含 nvJPEG；TZTEK 内核无 nvjpg 硬件引擎驱动
+- **结论：GPU 解码在本机无现成可用组件，降级为"长期评估"**；若未来
+  eval，可试 OpenCV CUDA imgcodecs（需 opencv_contrib 重编）或 NVIDIA
+  nvImageCodec（需确认 Jetson 支持）
 
-## Scope
+## 第一步（零代码，config 级）：TL 重复解码去重
 
-- [ ] **可行性探针（本票第一步）**：宿主机写最小 nvJPEG 解码程序
-      （dlopen libnvjpeg + nvjpegCreate + 解码一张测试 JPEG），验证能否
-      在无 nvjpg 内核驱动条件下工作；`dpkg -S` 确认库归属与文档
-- [ ] 若可行：容器侧访问方案（库拷入容器/挂载 + CUDA 版本兼容性）
-- [ ] 改造 `eqm5_camera_decompress` 节点：OpenCV imdecode → nvJPEG API
-      （注意输出格式 NV12/YUV → rgb8 的转换路径与成本）
-- [ ] 上车对比：tegrastats 前后 CPU 占用（预期回收 ~0.7-1 核）+ 解码
-      时延无退化（GPU 排队风险）
-- [ ] 若探针失败：关票并在票 08 记录，相机链 CPU 优化只剩 raw+agnocast 路
+**现状：** 5 路解码里有 2 路是重复劳动——camera_04/02 同时被检测链
+（image_rect_color）与红绿灯链（image_raw）各解一次，**输出内容逐字节
+相同**（同一 compressed 源、同一解码器、同一 rgb8 输出）。
 
-## 风险
+**改法：** TL 链的图像输入 remap 到检测链已产出的
+`/sensing/camera/camera_04|02/image_rect_color`，砍掉 2 个 TL 解压实例
+→ **5→3 路解码，省 ~0.3-0.4 核 @10Hz**
 
-- Jetson CUDA nvJPEG 可用性未知（数据中心 CUDA 与 Tegra CUDA 功能集不同）
-- 解码搬到 GPU = GPU 负载增加（与感知推理争用）——收益实为"CPU 换 GPU"，
-  8 核 CPU 紧张而 GPU 相对有余时才是正收益（tegrastats 数据佐证）
-- NVJPG 硬件引擎模式需要 TZTEK 提供带驱动的内核（长线，厂商沟通项）
+- [ ] eqm5 overlay TL 组件输入 remap（camera_04/02 的 image_raw →
+      image_rect_color）；顶层 wrapper TL 默认值冲突一并处理（见
+      m3-autonomy-readiness 票 04）
+- [ ] 上车验证红绿灯识别输出与实际灯色一致（输入同名化后理论零差异）
+- [ ] tegrastats 对照解压 CPU 下降
 
-## Blocked by: 无（探针立即可做）
+## 第二步（长期评估）：GPU 解码
+
+见上方探针结论——无现成组件。可选评估项：OpenCV CUDA imgcodecs（需
+opencv_contrib CUDA 重编）/ NVIDIA nvImageCodec（需确认 Jetson 支持）。
+真正的根治是 raw+agnocast（票 08 upstream 路线）。
+
+## Blocked by: 无（第一步立即可做，上车验证）
