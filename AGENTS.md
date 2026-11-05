@@ -128,6 +128,16 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   autoconf.h——**只换 symvers 不对齐 config 会静默产生内存破坏**
   （device_create 失败即症状，2026-11-05 agnocast 实证）。参考
   `~/fix_agnocast_v2.sh` 与零拷贝票 08
+- **`autoware_agnocast_wrapper` 构建规则（2026-11-05 实训）**：本 checkout
+  的 agnocast 支持只有半套（感知侧订阅 wrapper 齐全，传感侧发布方缺失），
+  ENABLE_AGNOCAST=1 重编下游会产生 agnocast-only 输入订阅 → 感知点云链
+  静默断粮（已回滚）。规则：① `autoware_agnocast_wrapper` 包**必须带
+  ENABLE_AGNOCAST=1 编**（其头文件无条件包含 agnocast.hpp，而 agnocastlib
+  导出依赖由 wrapper 构建时 env 门控——无 env 编会导致下游缺头文件路径
+  编译失败）；② 4 个下游包（cuda_pointcloud_preprocessor/shape_estimation/
+  detected_object_feature_remover/raindrop_cluster_filter）**只能无 env
+  编**（DDS 行为）；③ wrapper 重编后下游须清 cmake 缓存再编（导出变化
+  不会触发下游重新 configure）
 - `src/eqm5_ins570d/README.md` 引用的 `asensing_ros_driver/` 协议表在本仓库
   **之外**；仓库内协议权威以 `ins570d_protocol.h` 的注释为准
 - 在 `set -u` 的脚本里 source ROS setup.bash 前需临时 `set +u`（见

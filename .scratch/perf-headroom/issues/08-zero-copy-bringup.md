@@ -72,8 +72,28 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
       里，LD_LIBRARY_PATH 需含 agnocastlib/lib 供裸名 heaphook 解析）——
       test_pub/test_sub/test_ros2_sub 三项 OK，零拷贝收发断言通过。
       **裸跑两个进程会 0 收发（缺容器执行环境），勿再踩**
-- [ ] 传感链切换 `agnocast_component_container_mt` + `ENABLE_AGNOCAST=1`，
-      验证 concat→perception 跳零拷贝生效 + tegrastats 对照量化
+- [x] **业务集成尝试与回滚（2026-11-05，最终状态）**：尝试 `ENABLE_AGNOCAST=1`
+      重编 4 包（cuda_pointcloud_preprocessor/shape_estimation/detected_
+      object_feature_remover/raindrop_cluster_filter）→ **发现架构性死锁
+      并完成回滚**：
+      - 门控是编译期宏 `USE_AGNOCAST_ENABLED` 二选一：重编后的节点输入
+        订阅变为 agnocast-only，而上游供给方（sensing concatenate_data）
+        无 agnocast 发布能力 → 感知点云链静默断粮（比 10-22 部分断流更彻底）
+      - 本 checkout（JP6/0.51 代）agnocast 支持**只有半套**：感知侧订阅
+        wrapper 齐全（运行时 env 切换），传感侧发布方完全缺失；
+        obstacle_segmentation 等下游也是普通 DDS
+      - agnocast bridge 组件在 2.3.3 不存在 → 无混合兜底
+      - 回滚细节（wrapper 构建规则坑）：wrapper 头文件无条件包含
+        agnocast.hpp，但其 agnocastlib 导出依赖由 wrapper **构建时** env
+        门控——wrapper 无 env 重编会让下游缺头文件路径编译失败；下游重编
+        还需清 cmake 缓存（导出变化不触发下游重新 configure）。最终
+        wrapper 带 env=1、4 包无 env 重编，链接验证 4 包 0 agnocast 符号、
+        DDS 订阅符号在 ✓
+- [ ] **零拷贝真正兑现需要上游级工作（非配置可达）**：① sensing 链
+      concatenate_data 等补 agnocast 发布（或升新版 autoware 的完整
+      agnocast 支持/bridge）；② 相机侧 ros2_demo 的 agnocast 适配；
+      ③ 届时感知/传感包统一 ENABLE_AGNOCAST=1 重编。基础设施（模块/
+      设备/用户态/heaphook/e2e）已全部就绪，上游工作完成后即可启用
 - [x] **深层问题定位（2026-11-05）**：模块 init=live 却无任何设备注册痕迹
       （/proc/devices、/sys/class 均无）。config 对比（/proc/config.gz vs
       NVIDIA 头文件 .config）发现 **264 项差异**，致命项：运行内核
