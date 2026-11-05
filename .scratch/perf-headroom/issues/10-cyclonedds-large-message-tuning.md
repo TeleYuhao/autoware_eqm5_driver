@@ -24,13 +24,15 @@
         <NetworkInterface name="lo" presence_required="true"/>
         <NetworkInterface name="eno1" presence_required="false"/>
       </Interfaces>
+      <!-- 2026-11-06 台架实证: SocketReceiveBufferSize 元素在 0.10.5 不收数据
+           ("no data expected" 拒载, 全 DDS 节点起不来), 已从变体移除;
+           OS rmem 未调时该请求本就静默降级, 不影响 FragmentSize/WhcHigh 主杠杆 -->
       <AllowMulticast>default</AllowMulticast>
       <MaxMessageSize>64000B</MaxMessageSize>
       <FragmentSize>32kB</FragmentSize>
       <EnableMulticastLoopback>true</EnableMulticastLoopback>
     </General>
     <Internal>
-      <SocketReceiveBufferSize>10MB</SocketReceiveBufferSize>
       <Watermarks>
         <WhcHigh>8MB</WhcHigh>
       </Watermarks>
