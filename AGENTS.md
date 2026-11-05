@@ -56,7 +56,17 @@ source install/setup.bash
   等传递依赖，裸跑必 undefined reference 失败）
 - **容器内 ROS CLI 诊断三件套**（2026-11-05 实训，跳过必得假象）：①
   `CYCLONEDDS_URI=` 清空（镜像默认绑定 `eno1`，未接线时 DDS 全断）；
-  ② `ros2 daemon stop`（陈旧 daemon 缓存坏图）；③ 容器 `/dev` 是启动时
+  **②补（2026-11-05 晚实训）：清空必须放在所有 `source .../setup.bash`
+  之后**——`/opt/ros/humble` 的 env hook 会把 URI 重设回
+  `file:///home/autoware/cyclonedds.xml`，inline 前缀
+  （`CYCLONEDDS_URI= source ...`）会被覆盖，空转假象；回放态标准
+  source 链 = humble → /home/autoware/install → overlay
+  (/home/eqm5/description/install) → 驱动工作区 (/home/eqm5/driver/
+  install，缺它 launch 报 can_board_driver not found) → 末尾 export
+  CYCLONEDDS_URI=；回放参数 = `launch_sensing_driver:=false
+  launch_vehicle_interface:=false use_sim_time:=true`（保留
+  robot_state_publisher TF + 启用 eqm5_initial_pose_bridge 代喂零速）；
+  ③ `ros2 daemon stop`（陈旧 daemon 缓存坏图）；④ 容器 `/dev` 是启动时
   快照非活绑定——宿主机后建的设备节点（如 agnocast）需 `docker exec
   -u root mknod` 补
 
