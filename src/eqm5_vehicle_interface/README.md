@@ -61,6 +61,11 @@ colcon build --symlink-install --packages-select eqm5_vehicle_interface
 
 ## 待补（M3 前置）
 
-- `/vehicle/status/control_mode` 发布与 engage 接线（票 09，`operation_mode_transition_manager`
-  消费该话题，没有它 engage 链不通——ADR-0003 列为 M3 硬性前置）
-- TurnIndicatorsStatus / HazardLightsStatus 状态回读（`actuator` 里有 `lights`/`turnlight` 位）
+- ~~`/vehicle/status/control_mode` 发布与 engage 接线~~（**已实现 2026-11-05**：
+  服务端 `/control/control_mode_request`（autoware_vehicle_msgs/srv/ControlModeCommand，
+  应答 AUTONOMOUS/MANUAL）+ ControlModeReport 10Hz 心跳；`operation_mode_transition_manager`
+  消费两者，engage 链代码侧打通。新参数 `gate_control_by_mode`（默认 false 保持
+  既有行为）——上车验证 engage 全链后置 true 才按模式门禁指令。上车验收见
+  `.scratch/m3-autonomy-readiness/issues/01`）
+- ~~TurnIndicatorsStatus / HazardLightsStatus 状态回读~~（**已实现**，`1a63982`：
+  `actuator` 的 `lights`/`turnlight` 位 → 两个状态话题）

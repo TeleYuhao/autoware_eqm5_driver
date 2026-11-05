@@ -22,6 +22,13 @@
 //          epsangle [deg], sign convention verified on vehicle
 //       -> /vehicle/status/gear_status    (autoware_vehicle_msgs/GearReport)
 //
+//   Engage control loop (ADR-0003, M3 前置):
+//     /control/control_mode_request      (autoware_vehicle_msgs/srv/ControlModeCommand)
+//       服务端=本节点。operation_mode_transition_manager 是客户端（universe
+//       node.cpp:27），engage 时发 AUTONOMOUS、退出发 MANUAL，等 success 响应
+//     -> /vehicle/status/control_mode    (autoware_vehicle_msgs/ControlModeReport)
+//       10Hz 心跳回报当前模式，transition manager 以此判 engage 完成
+//
 // Engage safety: if no control_cmd within ctrl_timeout_sec, controllon/at
 // are published with zero commands and isvalid=0 (board falls back).
 //
@@ -43,6 +50,8 @@
 #include <autoware_vehicle_msgs/msg/turn_indicators_report.hpp>
 #include <autoware_vehicle_msgs/msg/hazard_lights_command.hpp>
 #include <autoware_vehicle_msgs/msg/hazard_lights_report.hpp>
+#include <autoware_vehicle_msgs/msg/control_mode_report.hpp>
+#include <autoware_vehicle_msgs/srv/control_mode_command.hpp>
 
 #include <common_msgs_humble/msg/actuator.hpp>
 #include <common_msgs_humble/msg/controllat.hpp>
@@ -60,6 +69,8 @@ using TurnIndicatorsCommand = autoware_vehicle_msgs::msg::TurnIndicatorsCommand;
 using TurnIndicatorsReport = autoware_vehicle_msgs::msg::TurnIndicatorsReport;
 using HazardLightsCommand = autoware_vehicle_msgs::msg::HazardLightsCommand;
 using HazardLightsReport = autoware_vehicle_msgs::msg::HazardLightsReport;
+using ControlModeReport = autoware_vehicle_msgs::msg::ControlModeReport;
+using ControlModeCommand = autoware_vehicle_msgs::srv::ControlModeCommand;
 using Actuator = common_msgs_humble::msg::Actuator;
 using Controllon = common_msgs_humble::msg::Controllon;
 using Controllat = common_msgs_humble::msg::Controllat;
@@ -79,6 +90,10 @@ public:
     // CAN board takes pedal percentage. Map +-max_pedal_accel_ to 0..100%.
     max_pedal_accel_ = declare_parameter<double>("max_pedal_accel_mps2", 2.5);
     brake_bias_ = declare_parameter<double>("brake_bias", 1.0);
+    // engage 链闭环后的指令门：true 时 control_cmd/emergency_cmd 仅在
+    // control_mode==AUTONOMOUS 时转发。默认 false 保持既有行为（底盘按钮
+    // 锁存模式 + 指令新鲜即发），待上车验证 engage 全链后再打开。
+    gate_control_by_mode_ = declare_parameter<bool>("gate_control_by_mode", false);
 
     // 状态话题必须 reliable: Autoware 下游(vehicle_velocity_converter/
     // topic_state_monitor 等)以 RELIABLE 订阅, best_effort 会被 DDS 拒配对,
@@ -98,6 +113,19 @@ public:
       "/vehicle/status/turn_indicators_status", status_qos);
     pub_hazard_ = create_publisher<HazardLightsReport>(
       "/vehicle/status/hazard_lights_status", status_qos);
+    pub_control_mode_ = create_publisher<ControlModeReport>(
+      "/vehicle/status/control_mode", status_qos);
+
+    // ---- engage: 模式切换服务端（operation_mode_transition_manager 是客户端，
+    // universe node.cpp:27；tier4_control_launch 已把服务重映射到 /control/...）----
+    srv_control_mode_ = create_service<ControlModeCommand>(
+      "/control/control_mode_request",
+      [this](
+        const std::shared_ptr<rmw_request_id_t>,
+        const std::shared_ptr<ControlModeCommand::Request> request,
+        std::shared_ptr<ControlModeCommand::Response> response) {
+        on_control_mode_request(request, response);
+      });
 
     // ---- CAN board command outputs ----
     pub_controllon_ = create_publisher<Controllon>("controllon", 10);
@@ -139,8 +167,55 @@ public:
   }
 
 private:
+  // ---- engage: mode switch (transition manager 侧发 AUTONOMOUS/MANUAL 两种) ----
+  void on_control_mode_request(
+    const std::shared_ptr<ControlModeCommand::Request> & request,
+    std::shared_ptr<ControlModeCommand::Response> & response)
+  {
+    switch (request->mode) {
+      case ControlModeCommand::Request::AUTONOMOUS:
+        control_mode_ = ControlModeReport::AUTONOMOUS;
+        response->success = true;
+        RCLCPP_INFO(get_logger(), "control mode -> AUTONOMOUS (engage accepted)");
+        break;
+      case ControlModeCommand::Request::MANUAL:
+        control_mode_ = ControlModeReport::MANUAL;
+        emergency_active_ = false;
+        response->success = true;
+        RCLCPP_INFO(get_logger(), "control mode -> MANUAL (disengage accepted)");
+        break;
+      case ControlModeCommand::Request::NO_COMMAND:
+        // 协议语义 "ignore"：不改模式，视为成功（客户端用于无操作探活）
+        response->success = true;
+        break;
+      default:
+        // AUTONOMOUS_STEER_ONLY / AUTONOMOUS_VELOCITY_ONLY 未支持（单轴自动
+        // 需底盘通道级使能，协议无此粒度）
+        response->success = false;
+        RCLCPP_WARN(
+          get_logger(), "control mode request mode=%u rejected (unsupported)",
+          request->mode);
+        break;
+    }
+    publish_control_mode(now());
+  }
+
+  void publish_control_mode(const rclcpp::Time & stamp)
+  {
+    ControlModeReport report;
+    report.stamp = stamp;
+    report.mode = control_mode_;
+    pub_control_mode_->publish(report);
+  }
+
   void on_control(const Control::ConstSharedPtr & msg)
   {
+    if (gate_control_by_mode_ && control_mode_ != ControlModeReport::AUTONOMOUS) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "control_cmd dropped: control_mode != AUTONOMOUS (gate_control_by_mode)");
+      return;
+    }
     last_ctrl_time_ = now();
     emergency_active_ = false;
     publish_lateral(
@@ -151,6 +226,8 @@ private:
 
   void on_emergency(const Control::ConstSharedPtr & /*msg*/)
   {
+    // 紧急制动不受 gate_control_by_mode 门禁: 安全通道放行方向失败才算失败
+    // (制动被丢 = 车停不下来; 误触发紧急制动有安全员/底盘接管兜底)
     last_ctrl_time_ = now();
     emergency_active_ = true;
     // full stop: hold brake
@@ -217,6 +294,10 @@ private:
 
   void on_watchdog()
   {
+    // ControlModeReport 10Hz 心跳：不依赖 actuator 流（模式是本节点状态，
+    // 非底盘数据）；transition manager 依赖它判 engage 完成
+    publish_control_mode(now());
+
     if ((now() - last_ctrl_time_).seconds() > ctrl_timeout_sec_ &&
       rclcpp::ok())
     {
@@ -322,6 +403,8 @@ private:
   double max_pedal_accel_{2.5};
   double brake_bias_{1.0};
   bool emergency_active_{false};
+  bool gate_control_by_mode_{false};
+  uint8_t control_mode_{ControlModeReport::NOT_READY};
 
   uint8_t last_gear_cmd_{GearCommand::NEUTRAL};
   uint8_t last_turn_cmd_{0};
@@ -333,8 +416,11 @@ private:
   rclcpp::Publisher<GearReport>::SharedPtr pub_gear_;
   rclcpp::Publisher<TurnIndicatorsReport>::SharedPtr pub_turn_;
   rclcpp::Publisher<HazardLightsReport>::SharedPtr pub_hazard_;
+  rclcpp::Publisher<ControlModeReport>::SharedPtr pub_control_mode_;
   rclcpp::Publisher<Controllon>::SharedPtr pub_controllon_;
   rclcpp::Publisher<Controllat>::SharedPtr pub_controllat_;
+
+  rclcpp::Service<ControlModeCommand>::SharedPtr srv_control_mode_;
 
   rclcpp::Subscription<Control>::SharedPtr sub_control_;
   rclcpp::Subscription<Control>::SharedPtr sub_emergency_;

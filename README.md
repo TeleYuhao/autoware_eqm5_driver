@@ -261,12 +261,16 @@ ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测
 - 订阅 Autoware 指令（`/control/command/control_cmd`、`gear_cmd`、
   `turn_indicators_cmd`、`hazard_lights_cmd`、`emergency_cmd`），译成
   `/controllon`、`/controllat` 发给 can_board_driver
-- 订阅 `/actuator`，发布 `/vehicle/status/{velocity,steering,gear}_status`
+- 订阅 `/actuator`，发布 `/vehicle/status/{velocity,steering,gear,turn_indicators,hazard_lights}_status`
+- engage 闭环（2026-11-05）：服务端 `/control/control_mode_request`
+  （应答 AUTONOMOUS/MANUAL）+ `/vehicle/status/control_mode` 10Hz 心跳，
+  对接 `operation_mode_transition_manager`；`gate_control_by_mode` 参数
+  （默认 false）上车验证后开启模式门禁
 - 双层看门狗：桥接 0.5 s（Autoware 静默 → `isvalid=0` 零值指令）+ 驱动 500 ms
 - **实车权威入口是 `eqm5_vehicle_launch` 的 `vehicle_interface.launch.xml`**
   （rx_only 安全门、M3 切换流程见 ADR-0003），本包 launch 仅台架用
-- M3 前待补：`/vehicle/status/control_mode` 发布与 engage 接线（票 09）、
-  灯光状态回读；上车标定清单见包内 README
+- M3 前待补：上车标定（转向比/踏板映射，`.scratch/m3-autonomy-readiness/`）；
+  验收清单见包内 README
 
 ## 数据话题速查
 
@@ -280,7 +284,8 @@ ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测
 | `/sensing/imu/twist` | INS570D | ~100 Hz |
 | `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7 | 限流值（脚本默认 10 Hz），不限流 ~30 Hz |
 | `/actuator` | 底盘 CAN 反馈 | 9.9 Hz |
-| `/vehicle/status/{velocity,steering,gear}_status` | eqm5_vehicle_interface（/actuator 译出） | 10 Hz（随 /actuator） |
+| `/vehicle/status/{velocity,steering,gear,turn_indicators,hazard_lights}_status` | eqm5_vehicle_interface（/actuator 译出） | 10 Hz（随 /actuator） |
+| `/vehicle/status/control_mode` | eqm5_vehicle_interface（engage 心跳） | 10 Hz |
 | `/sensing/radar/{front,rear}/objects` | ARS408 毫米波（radar_msgs/RadarTracks，官方驱动） | ~13.5 Hz ×2（官方驱动上车后复测） |
 | `/controllon` `/controllat`（订阅） | 上位机 | — |
 
