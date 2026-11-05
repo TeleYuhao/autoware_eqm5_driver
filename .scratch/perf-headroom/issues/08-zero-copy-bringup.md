@@ -82,7 +82,11 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
       - 本 checkout（JP6/0.51 代）agnocast 支持**只有半套**：感知侧订阅
         wrapper 齐全（运行时 env 切换），传感侧发布方完全缺失；
         obstacle_segmentation 等下游也是普通 DDS
-      - agnocast bridge 组件在 2.3.3 不存在 → 无混合兜底
+      - ~~agnocast bridge 组件在 2.3.3 不存在~~ **修正（2026-11-05 调研）**：
+        bridge 自 agnocast 2.2.0 内置于 agnocastlib（standard/performance 两套
+        manager，AGNOCAST_BRIDGE_MODE 默认开、随进程自启、按需懒建 per-topic
+        桥）——本票 e2e test_ros2_sub 通过本身就是 A2R 桥工作的证据。
+        当时断链**不应归因于无 bridge**，真因待受控复测定位（见下方调研节）
       - 回滚细节（wrapper 构建规则坑）：wrapper 头文件无条件包含
         agnocast.hpp，但其 agnocastlib 导出依赖由 wrapper **构建时** env
         门控——wrapper 无 env 重编会让下游缺头文件路径编译失败；下游重编
@@ -99,8 +103,35 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
       map 均为普通 DDS 订阅，agnocast 话题对它们不可见，链式 patch 会
       蔓延至整条感知链（concatenate_data + ground_segmentation +
       euclidean_cluster + occupancy_grid_map + …）且永为 upstream 分叉
-      （每次 pull 重放）——维护成本不划算，**除非上游社区接受该功能的
-      PR**。近期相机链 CPU 优化走票 09（nvJPEG GPU 解码）替代
+（每次 pull 重放）——维护成本不划算，**除非上游社区接受该功能的
+PR**。近期相机链 CPU 减负走票 09 第一步 TL 去重（票 09 硬件解码
+路线 2026-11-05 已定案关闭：全路线 CPU 负收益）
+
+## 2026-11-05 调研修正：上游方案研究完成（upstream-agnocast-solution-research.md）
+
+后台调研报告落盘（同目录，全结论带仓库/PR 级来源）。对本票的增量：
+
+1. **bridge 修正**（已并入上方回滚节）：撤销"无 bridge"归因，断链真因
+   待查——最可能是 2.3.3 时代 R2A 桥未触发/未健壮（2.3.x 是 bridge
+   打磨期），也可能 QoS 组合陷阱
+2. **[ ] 受控复测（台架可做）**：单点重编 cuda_pointcloud_preprocessor
+   （ENABLE_AGNOCAST=1），运行时 `ps` 找 bridge 进程 +
+   `ros2 topic list_agnocast` 看 `(…bridged)` 标记，验证 R2A 桥能否把
+   concat 的 DDS 点云喂进 agnocast 订阅。桥通则"半套"可安全半启用
+   （桥有序列化、无零拷贝收益，但为 0.53 升级铺路）
+3. **安全红旗：agnocast#947（open）**——与本车**同内核 5.15.148-tegra**
+   （AGX Orin JP R36.4.4）的内核 panic 报告，最后更新 2026-03 无结论；
+   上车启用前必须持续跟踪该票
+4. **升级路径量化**：0.51.0（实为 2026-05-01 发布）→ universe 0.53.2 +
+   core 1.10.0 + launch 0.53.0 + agnocast 2.4.1（autoware.repos 钉版）。
+   传感链发布侧 crop_box/voxel_grid/random_downsample/polar_voxel_outlier
+   **0.53.0 起支持 agnocast**（4 PR 已合），但 **concatenate_data 至今
+   （main 0.53.2）仍 0 处 agnocast**——仅两项前置重构已合（#12873/#13113），
+   wrapper 化 PR 未开。升级后：中段三跳零拷贝，concat 两端仍走桥；
+   代价：kmod 2.4 重走 TZTEK 双对齐 DKMS（复用 ~/fix_agnocast_v2.sh 流程）+
+   universe/core/launch 全量重编 + 相机 ros2_demo 重编
+5. 自研 patch 结论维持不做（上游 concat wrapper 化 PR 大概率数周~数月内
+   出现，届时 cherry-pick 单 PR 优于自维护）
 - [x] **深层问题定位（2026-11-05）**：模块 init=live 却无任何设备注册痕迹
       （/proc/devices、/sys/class 均无）。config 对比（/proc/config.gz vs
       NVIDIA 头文件 .config）发现 **264 项差异**，致命项：运行内核
