@@ -73,3 +73,18 @@ sudo sysctl -w net.core.rmem_max=10485760 net.core.rmem_default=10485760
 §3（0.10.5 手册逐项核对；`TrafficPriority`/`WorkerThreads`/`MaxMessageSizeOverhead`
 三个名字在 0.10.5 手册中不存在，勿按名索骥）。变体文件随票走，上车导入需再过
 DDS 三件套诊断（AGENTS.md）。
+
+## 2026-11-06 06:07 L1 受控 A/B 结果（基线 l1_voxel01_043447 vs 变体 l1_ddsvar_055740）
+
+| 指标 | 基线 | 变体 | 判定 |
+|---|---|---|---|
+| bag 播放 | 597s 实时 | 597s 实时 | 持平 |
+| concatenated | 4307 条 7.18Hz | 4367 条 7.28Hz | 匹配率 +1.4% |
+| cyclic max | 7815ms | **324ms** | **长尾 24× 改善** |
+| queue starved | **10 次** | **0 次** | **播放器饿死消失** |
+| 系统 CPU 中段 | 16.6% | 15.9% | 持平略降 |
+
+**判定：A/B 通过**——WhcHigh/FragmentSize 直接消掉了 writer 挂起长尾
+（上游 #559 机制实测确认）。落生产建议：变体并入生产 cyclonedds.xml
+（上车批顺带执行，改前备份）。备注：SocketReceiveBufferSize 已从
+变体移除（0.10.5 拒载）；rmem sysctl 未调不影响本结论。
