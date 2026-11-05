@@ -11,6 +11,9 @@
 #
 # 组件: camera(7路GMSL相机) lidar(4×Vanjee雷达) radar(前/后毫米波) ins(INS570D) can(线控底盘)
 #
+# 资源留档: 任一 start 动作自动后台起 tegrastats 1Hz 写 sensor_logs/tegra_<时间>.log
+# (CPU/GPU/内存/功耗逐秒留档, 供事后分析算力瓶颈; 全停时一起停止, 保留最近 10 份)
+#
 # 授时编排(无参数全启时): INS 最先启动 → 授时完成门放行 → 其余组件启动,
 # 让跟随主机钟的雷达/相机/毫米波不跨越 INS 的时钟步进。可用环境变量覆盖:
 #   INS_SYNC_HOST_CLOCK=1       全启时是否下发 sync_host_clock(0=不下发,回滚旧行为)
@@ -46,7 +49,7 @@ TIMESYNC_GATE_TIMEOUT_S="${TIMESYNC_GATE_TIMEOUT_S:-60}"
 TIMESYNC_GATE_THRESHOLD_MS="${TIMESYNC_GATE_THRESHOLD_MS:-200}"
 TIMESYNC_GATE_SCRIPT="$WS_DIR/src/eqm5_ins570d/tools/timesync_gate.sh"
 
-ALL_COMPONENTS="camera lidar radar ins can"
+ALL_COMPONENTS="camera lidar radar ins can"   # tegra 是自动跟随的伪组件, 不入此列
 ROS_HUMBLE_SETUP="/opt/ros/humble/setup.bash"
 WS_SETUP="$WS_DIR/install/setup.bash"
 
@@ -194,6 +197,46 @@ start_component() {
     esac
 }
 
+# ---------------------------------------------------------------- 资源留档: tegrastats
+# 伪组件 "tegra": 任一 start 动作自动跟随启动, 全停时一起停止。
+# 1Hz 逐秒留档 CPU/GPU/内存/功耗/温度——事后分析算力瓶颈(丢帧/掉率)的唯一
+# 量化依据(2026-11-05 教训: 11-04 会话无留档, 占用无法回溯)。
+TEGRA_LOG_KEEP=10   # 保留最近 N 份留档, 更早的自动删除
+
+start_tegra() {
+    if is_running tegra; then
+        return 0
+    fi
+    if ! command -v tegrastats >/dev/null 2>&1; then
+        log "WARN: tegrastats 不存在(非 Jetson?), 跳过资源留档"
+        return 0
+    fi
+    local f
+    f="$LOG_DIR/tegra_$(date +%Y%m%d_%H%M%S).log"
+    log "资源留档: tegrastats 1Hz -> sensor_logs/$(basename "$f")"
+    setsid nohup tegrastats --interval 1000 >"$f" 2>&1 &
+    echo $! > "$(pidfile tegra)"
+    # 滚动清理: 只留最近 TEGRA_LOG_KEEP 份
+    ls -1t "$LOG_DIR"/tegra_*.log 2>/dev/null | tail -n +$((TEGRA_LOG_KEEP + 1)) | xargs -r rm -f
+}
+
+stop_tegra() {
+    local pid i
+    if is_running tegra; then
+        pid="$(cat "$(pidfile tegra)")"
+        kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+        for i in $(seq 1 5); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.2
+        done
+        kill -KILL -- -"$pid" 2>/dev/null
+        kill -KILL "$pid" 2>/dev/null
+        log "资源留档已停止 (sensor_logs/tegra_*.log)"
+    fi
+    # 兜底 pkill 不做: pidfile 之外的 tegrastats 可能是人为观察用的, 不越权清理
+    rm -f "$(pidfile tegra)"
+}
+
 # ---------------------------------------------------------------- 停止
 stop_component() {
     local name="$1" pid i
@@ -237,6 +280,11 @@ show_status() {
             printf "%-8s %-10s %s\n" "$name" "未运行" "-"
         fi
     done
+    if is_running tegra; then
+        printf "%-8s %-10s %s\n" "tegra" "运行中" "$(cat "$(pidfile tegra)")"
+    else
+        printf "%-8s %-10s %s\n" "tegra" "未运行" "-"
+    fi
     if ls "$LOG_DIR"/*.log >/dev/null 2>&1; then
         echo "日志目录: $LOG_DIR"
     fi
@@ -245,6 +293,8 @@ show_status() {
 
 # ---------------------------------------------------------------- 参数解析
 ACTION="start"
+TEGRA_REQUESTED=0   # 显式传了 tegra: 只操作资源留档本身
+TEGRA_FOLLOW=0      # 全启(未指定组件)时 tegra 跟随启停
 COMPONENTS=""
 for arg in "$@"; do
     case "$arg" in
@@ -253,24 +303,40 @@ for arg in "$@"; do
         status)                ACTION="status" ;;
         all)                   COMPONENTS="$ALL_COMPONENTS" ;;
         camera|lidar|radar|ins|can)  COMPONENTS="$COMPONENTS $arg" ;;
+        tegra)                 TEGRA_REQUESTED=1 ;;
         -h|--help)
             # 打印头注释横幅(首行到第二条 ==== 分隔线), 行号自适应头注释长度
             awk '/^# =+$/{c++; if(c==2) exit} c>=1' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
-        *) die "未知参数: $arg (组件: $ALL_COMPONENTS; 动作: start/stop/status)" ;;
+        *) die "未知参数: $arg (组件: $ALL_COMPONENTS tegra; 动作: start/stop/status)" ;;
     esac
 done
-[ -z "$COMPONENTS" ] && COMPONENTS="$ALL_COMPONENTS"
+# tegra 是伪组件: 显式传 tegra 时只管 tegra 本身; 未传且未指定组件 = 全启(含 tegra 跟随)
+if [ -z "$COMPONENTS" ] && [ "$TEGRA_REQUESTED" = "0" ]; then
+    COMPONENTS="$ALL_COMPONENTS"
+    TEGRA_FOLLOW=1
+fi
 
 case "$ACTION" in
     status)
         show_status
         ;;
     stop)
-        for c in $COMPONENTS; do stop_component "$c"; done
+        if [ "$TEGRA_REQUESTED" = "1" ] && [ -z "$COMPONENTS" ]; then
+            stop_tegra   # 显式 stop tegra: 只停资源留档
+        else
+            for c in $COMPONENTS; do stop_component "$c"; done
+            [ "${TEGRA_FOLLOW:-0}" = "1" ] && stop_tegra   # 全停时资源留档一起收
+        fi
         ;;
     start)
+        if [ "$TEGRA_REQUESTED" = "1" ] && [ -z "$COMPONENTS" ]; then
+            start_tegra   # 显式 start tegra: 只起资源留档
+            sleep 1
+            show_status
+            exit 0
+        fi
         # 雷达/INS/底盘需要 ROS 环境, 先统一 source(相机不依赖)
         source_ros
         if [ "$COMPONENTS" = "$ALL_COMPONENTS" ]; then
@@ -285,6 +351,7 @@ case "$ACTION" in
             # 指定组件启动(含单独 ins): 行为与历史版本一致, 不做授时编排
             for c in $COMPONENTS; do start_component "$c"; done
         fi
+        start_tegra   # 资源占用逐秒留档(perf-headroom 票 01), 全停时自动收
         sleep 1
         log "启动命令已下发, 当前状态:"
         show_status
