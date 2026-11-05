@@ -43,9 +43,17 @@ source install/setup.bash
   （AMENT_PREFIX_PATH + CMAKE_PREFIX_PATH），纯传感器环境
   `--packages-skip eqm5_vehicle_interface`
 - 只有 nebula_vanjee 接了 colcon test（ament gtest），其余包以上述 selftest 脚本为测试手段
+- **colcon 构建验证取真实退出码**：`colcon build | tail` 管道会吃掉退出码
+  （2026-11-05 实训：宿主机首编假成功），验证须看 `echo
+  ${PIPESTATUS[0]}` 或 colcon 的 "N packages failed" 行
 - 相机重编仅限 aarch64 车机：`cd camera_drive/demo && ./build.sh 4` → 产出 `demo/ros2_demo`；
   链接前必须先 source ROS 环境（GNU ld 靠 `LD_LIBRARY_PATH` 解析 `ament_index_cpp`
   等传递依赖，裸跑必 undefined reference 失败）
+- **容器内 ROS CLI 诊断三件套**（2026-11-05 实训，跳过必得假象）：①
+  `CYCLONEDDS_URI=` 清空（镜像默认绑定 `eno1`，未接线时 DDS 全断）；
+  ② `ros2 daemon stop`（陈旧 daemon 缓存坏图）；③ 容器 `/dev` 是启动时
+  快照非活绑定——宿主机后建的设备节点（如 agnocast）需 `docker exec
+  -u root mknod` 补
 
 ## 架构边界
 
