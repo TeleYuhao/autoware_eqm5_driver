@@ -27,6 +27,13 @@ colcon build --symlink-install      # 在仓库根执行
 source install/setup.bash
 ```
 
+- 车机（Jetson）整仓编译在 `autoware-eqm5` 容器内做（宿主仓库挂载为容器内
+  `/home/eqm5/driver`）：`docker exec autoware-eqm5 bash -c 'source /opt/ros/humble/setup.bash
+  && cd /home/eqm5/driver && colcon build --symlink-install'`。容器内无
+  `/opt/autoware`，消息层靠仓内 vendored 包（autoware_sensing_msgs /
+  radar_msgs_humble / autoware_cmake），含 `eqm5_vehicle_interface` 全量可编、
+  无需 skip；容器以 root 运行，`build/ install/ log/` 为 root 属主属正常，
+  宿主机普通用户直编会权限拒绝
 - 改协议代码后必跑无 ROS 协议自检（仅依赖 g++）：
   - `bash src/can_board_driver/selftest.sh` — 0x301 编码 + 0x303 保留位守卫
   - `bash src/eqm5_ins570d/selftest.sh` — INS 解析 136 项断言，退出码即结果
@@ -36,7 +43,9 @@ source install/setup.bash
   （AMENT_PREFIX_PATH + CMAKE_PREFIX_PATH），纯传感器环境
   `--packages-skip eqm5_vehicle_interface`
 - 只有 nebula_vanjee 接了 colcon test（ament gtest），其余包以上述 selftest 脚本为测试手段
-- 相机重编仅限 aarch64 车机：`cd camera_drive/demo && ./build.sh 4` → 产出 `demo/ros2_demo`
+- 相机重编仅限 aarch64 车机：`cd camera_drive/demo && ./build.sh 4` → 产出 `demo/ros2_demo`；
+  链接前必须先 source ROS 环境（GNU ld 靠 `LD_LIBRARY_PATH` 解析 `ament_index_cpp`
+  等传递依赖，裸跑必 undefined reference 失败）
 
 ## 架构边界
 
