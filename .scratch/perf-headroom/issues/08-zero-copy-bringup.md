@@ -43,11 +43,12 @@ cuda_blackboard 的 compatible 订阅"回调仅一次后不再进入"，检测�
   专用容器）——部署链比预期少一环
 
 - [x] 版本对齐：容器内重编 agnocastlib 2.3.3 与内核模块同版（本轮完成）
-- [ ] **上车（sudo，用户操作）**：`sudo modprobe agnocast`，确认
-      `lsmod | grep agnocast` 与 `/dev/agnocast` 出现
-- [ ] **容器设备透传**：现容器创建时无 `/dev/agnocast` 映射——重建容器加
-      `--device /dev/agnocast`（保留现有挂载），或宿主机 nsenter 绑挂
-- [ ] 容器内跑 `agnocast_e2e_test`（已是 2.3.3）验证内核态链路通
+- [ ] **宿主机（sudo，用户操作）**：`sudo modprobe agnocast`，确认
+      `lsmod | grep agnocast` 与 `/dev/agnocast` 出现。**容器无需任何操作**：
+      `autoware-eqm5` 是 `Privileged: true` 特权容器，/dev 与宿主机共享
+      （实测 nvhost/nvmap 全可见），模块加载后设备节点自动进容器
+- [ ] **容器内**：`ls /dev/agnocast` 确认可见，跑 `agnocast_e2e_test`
+      （已是 2.3.3）验证内核态链路通
 - [ ] 传感链切换 `agnocast_component_container_mt` + `ENABLE_AGNOCAST=1`，
       验证 concat→perception 跳零拷贝生效
 - [ ] tegrastats 对照量化
