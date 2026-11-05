@@ -8,11 +8,13 @@
       python3 tools/capture_verify.py --offline capture.bin --baud 115200
 
 做的事：
-  1. 原始字节原样落盘 <out>.bin（默认 ins570d_capture_时间戳.bin）
+  1. 原始字节原样落盘 <out>.bin（默认 ins570d_capture_时间戳.bin），并写
+     sidecar <out>.meta.json（端口/波特率/实测时长/字节数）——离线分析免反推
   2. 搜索帧头 BD DB 0B，按与驱动一致的算法（先 88 后 63、双失败跳 1 字节
      重同步、文件尾部按 63 兜底）扫描整帧
   3. 分别统计 63/88 的 XOR 通过率、帧率、带宽占用百分比
   4. --verbose 逐帧打印 offset/长度/整帧 hex
+  5. 数值级异常值分析（字段分布/跳变/毒帧门口径）用 tools/analyze_values.py
 
 明天上车：两个波特率各抓 5 分钟，看哪个波特率的 XOR 通过率 ~100%、
 帧率 ~150Hz、带宽占用 <100% 且无大量双失败（误码）。
@@ -21,6 +23,7 @@
 """
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -197,6 +200,14 @@ def live_capture(port, baud, seconds, out_path):
     return bytes(buf), duration
 
 
+def write_sidecar_meta(out_path, info):
+    """抓包元数据落盘 <out>.meta.json：离线分析免反推波特率/时长/抓包时刻。"""
+    meta_path = os.path.splitext(out_path)[0] + ".meta.json"
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(info, f, ensure_ascii=False, indent=2)
+    print(f"元数据已落盘: {meta_path}")
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -224,10 +235,22 @@ def main():
         return analyze(data, args.baud, duration=None, verbose=args.verbose)
 
     out = args.out or time.strftime("ins570d_capture_%Y%m%d_%H%M%S.bin")
+    started_unix = int(time.time())
     res = live_capture(args.port, args.baud, args.seconds, out)
     if res is None:
         return 1
     data, duration = res
+    write_sidecar_meta(
+        out,
+        {
+            "port": args.port,
+            "baud": args.baud,
+            "requested_seconds": args.seconds,
+            "wall_duration_s": round(duration, 3),
+            "started_unix": started_unix,
+            "bytes": len(data),
+        },
+    )
     rc = analyze(data, args.baud, duration=duration, verbose=args.verbose)
     if rc == 0:
         print(f"原始字节已落盘: {os.path.abspath(out)}")

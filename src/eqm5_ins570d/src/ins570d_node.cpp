@@ -211,16 +211,30 @@ private:
       }
       frames.clear();
 
+      // 毒帧门拦截增量告警（链路损伤的可见性；持续增长说明链路质量劣化）
+      if (parser_.implausible_count() != implausible_logged_) {
+        RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 5000,
+          "implausible frame rejected (%s), total=%zu — check serial link quality",
+          ins570d::reject_reason_name(parser_.last_reject_reason()),
+          parser_.implausible_count());
+        implausible_logged_ = parser_.implausible_count();
+      }
+
       // 每 5s 输出一次链路统计（明天波特率/帧长确认时直接看这个）
       const rclcpp::Time t_now = now();
       const double window_s = (t_now - t_log_last).seconds();
       if (window_s >= 5.0) {
         RCLCPP_INFO(
-          get_logger(), "link: %.1f fps (63B=%zu 88B=%zu total=%zu) xor_fail=%zu buffered=%zu "
-                        "gps_stamp_fallback=%zu gps_host_offset=%+.1fms sync_steps=%zu",
+          get_logger(), "link: %.1f fps (63B=%zu 88B=%zu total=%zu) xor_fail=%zu "
+                        "implausible=%zu(%s) buffered=%zu "
+                        "gps_stamp_fallback=%zu stamp_jump_reject=%zu "
+                        "gps_host_offset=%+.1fms sync_steps=%zu",
           static_cast<double>(frames_since_log) / window_s, count_63_, count_88_,
-          count_total_, parser_.xor_fail_count(), parser_.buffered_bytes(),
-          gps_stamp_fallbacks_, gps_host_offset_ms_, sync_steps_);
+          count_total_, parser_.xor_fail_count(), parser_.implausible_count(),
+          ins570d::reject_reason_name(parser_.last_reject_reason()),
+          parser_.buffered_bytes(), gps_stamp_fallbacks_, stamp_jump_rejects_,
+          gps_host_offset_ms_, sync_steps_);
         frames_since_log = 0;
         t_log_last = t_now;  // 复位窗口，fps 分母始终是本窗口时长
       }
@@ -228,13 +242,20 @@ private:
     return true;
   }
 
-  // ---- 时间戳：默认协议 GPS 时间，无效/倒退回退主机时间 ----
+  // ---- 时间戳：默认协议 GPS 时间，无效/倒退/毒跳变回退主机时间 ----
   // GPS 时间是采样时刻，直接消灭串口批读与解析延迟的抖动；回退保序（时间戳
   // 严格不倒退），回退次数在链路统计行可见，正常流上应恒为 0。
+  // L3 戳跳变守卫（判定逻辑为协议头纯函数 ins570d::stamp_jump_ok，selftest
+  // T14 覆盖）：正向跳变超限的采样不采信——不打戳、不更新 last_stamp_nanos_
+  // （防后续正常帧永久回退）、不触发授时步进（防主机钟被带飞）。
   rclcpp::Time make_stamp(const ins570d::InsFrame & f)
   {
     if (use_gps_time_ && f.gps_time_valid()) {
       const int64_t ns = ins570d::gps_week_tow_to_unix_nanos(f.gps_week, f.gps_tow_seconds());
+      if (!ins570d::stamp_jump_ok(ns, last_stamp_nanos_)) {
+        ++stamp_jump_rejects_;
+        return now();
+      }
       // 主机钟 − GPS 钟（+ = 主机快，与 README/授时文档一致）；GPS 采样时刻
       // 早于本行执行（串口传输+解析），故正常流上略偏正（~8ms @88B/115200）。
       gps_host_offset_ms_ = (now().nanoseconds() - ns) / 1e6;
@@ -449,8 +470,10 @@ private:
   // ---- 时间戳回退守卫与授时状态 ----
   int64_t last_stamp_nanos_ = 0;
   std::size_t gps_stamp_fallbacks_ = 0;
+  std::size_t stamp_jump_rejects_ = 0;  // L3 戳跳变守卫拒绝数，链路统计可见
   double gps_host_offset_ms_ = 0.0;  // 主机钟 - GPS 钟（+ = 主机快），链路统计可见
   std::size_t sync_steps_ = 0;
+  std::size_t implausible_logged_ = 0;  // 上次告警时的毒帧门计数（增量告警用）
 
   // ---- 解析器与发布器 ----
   ins570d::Parser parser_;

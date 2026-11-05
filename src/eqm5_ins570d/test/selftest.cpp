@@ -3,6 +3,9 @@
 // 按协议表（asensing_ros_driver/INS5711DAA_BDDB0B.md）合成 63/88 字节测试帧：
 // 正确的整帧 XOR 与局部校验位、典型值 + 边界值（INT16_MIN/MAX、负角度、
 // 高精度经纬度、轮询全类型），断言解析核心全字段，以及 FLU/ENU 转换约定。
+// T10~T13 为毒帧门回归：2026-11-04 实车抓包中 XOR 通过但内容损伤的真实帧
+// （real_poison_frames.inc）必须被拒收；解码边界值（越界字段）改走 decode_raw
+// 测试钩子覆盖（T3），feed 路径一律过门。
 // 退出码：0 = 全部通过，1 = 存在失败，2 = 编译由 selftest.sh 负责（不会到这里）。
 
 #include "eqm5_ins570d/ins570d_protocol.h"
@@ -11,6 +14,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <string>
+#include <utility>
 #include <vector>
 
 static int g_pass = 0;
@@ -60,7 +65,9 @@ struct RawFrame
   int16_t d1 = 0, d2 = 0, d3 = 0;
   uint8_t type = 0;
   uint32_t tow_ms = 0;
-  uint32_t week = 0;
+  // 默认周数落在值域门 [kWeekMin, kWeekMax] 内：除 T3（解码边界，走 decode_raw）
+  // 与 T13（显式越界值）外，合成帧都按"真实设备会发出的帧"构造。
+  uint32_t week = 2402;
   bool is88 = false;
   int64_t hp_lat = 0, hp_lon = 0;
   int16_t ngx = 0, ngy = 0, ngz = 0;
@@ -317,7 +324,21 @@ int main()
     r.ngy = -32768;
     r.ngz = 0;
 
-    const ins570d::InsFrame f = parse_one(build_frame(r));
+    // T3 的字段值（week=UINT32_MAX、经纬度 ±214°、高度 214 万 m）超出毒帧门
+    // 值域：这些是"解码缩放边界"用例，真实设备不会发出，feed 必须拒收；
+    // 解码语义本身改走 decode_raw 钩子覆盖。
+    const std::vector<uint8_t> t3_bytes = build_frame(r);
+    ins570d::Parser p_gate;
+    std::vector<ins570d::InsFrame> fr_gate;
+    p_gate.feed(t3_bytes.data(), t3_bytes.size(), fr_gate);
+    p_gate.flush(fr_gate);
+    check_int("T3 feed rejects boundary frame", static_cast<long long>(fr_gate.size()), 0LL);
+    check_int("T3 gate reason", static_cast<long long>(p_gate.last_reject_reason()),
+              static_cast<long long>(ins570d::RejectReason::kWeekRange));
+    check_int("T3 implausible", static_cast<long long>(p_gate.implausible_count()), 1LL);
+
+    ins570d::InsFrame f;
+    p_gate.decode_raw(t3_bytes.data(), t3_bytes.size(), f);
     check("T3 roll_deg", f.roll_deg, 359.989013671875);
     check("T3 pitch_deg", f.pitch_deg, -360.0);
     check("T3 yaw_deg", f.yaw_deg, -360.0);
@@ -553,6 +574,235 @@ int main()
       ins570d::gps_week_tow_to_unix_nanos(2401, 0.0) -
         ins570d::gps_week_tow_to_unix_nanos(2400, 604800.0),
       0LL);
+  }
+
+  // ========== T10: 真实毒帧回归（2026-11-04 实车抓包，real_poison_frames.inc）==========
+  // 这两帧整帧 XOR 均通过——旧解析器会当合法帧发布 alt=1,493,235m、
+  // week=327793（打穿授时步进把主机钟带飞 ~6300 年）。装门后必须拒收，
+  // 且拒收原因应为 L1 值域门的周数检查。
+  {
+#include "real_poison_frames.inc"
+
+    ins570d::Parser p;
+    std::vector<ins570d::InsFrame> frames;
+
+    // 真实好帧武装连续性 -> 毒帧 A 必须被拒
+    p.feed(kGood_a, sizeof(kGood_a), frames);
+    check_int("T10 good_a accepted", static_cast<long long>(frames.size()), 1LL);
+    p.feed(kPoison_a, sizeof(kPoison_a), frames);
+    check_int("T10 poison_a dropped", static_cast<long long>(frames.size()), 1LL);
+    check_int("T10 implausible", static_cast<long long>(p.implausible_count()), 1LL);
+    check_int("T10 poison_a reason", static_cast<long long>(p.last_reject_reason()),
+              static_cast<long long>(ins570d::RejectReason::kWeekRange));
+
+    // 毒帧 A 的旧解码值钉住事实：这些字节曾作为合法帧解码出异常值
+    ins570d::InsFrame raw;
+    p.decode_raw(kPoison_a, sizeof(kPoison_a), raw);
+    check("T10 poison_a raw alt", raw.altitude_m, 1493234.944);
+    check_int("T10 poison_a raw week", static_cast<long long>(raw.gps_week), 327793LL);
+    check("T10 poison_a raw vd", raw.vel_down_mps, -96.09375);
+
+    // 拒帧后解除武装：真实好帧 B 无条件接受（自愈路径）
+    p.feed(kGood_b, sizeof(kGood_b), frames);
+    check_int("T10 good_b accepted(重武装)", static_cast<long long>(frames.size()), 2LL);
+    p.feed(kPoison_b, sizeof(kPoison_b), frames);
+    check_int("T10 poison_b dropped", static_cast<long long>(frames.size()), 2LL);
+    check_int("T10 implausible total", static_cast<long long>(p.implausible_count()), 2LL);
+    check_int("T10 poison_b reason", static_cast<long long>(p.last_reject_reason()),
+              static_cast<long long>(ins570d::RejectReason::kWeekRange));
+    p.decode_raw(kPoison_b, sizeof(kPoison_b), raw);
+    check_int("T10 poison_b raw week", static_cast<long long>(raw.gps_week), 4261440256LL);
+  }
+
+  // ========== T11: L2 连续性门——值域合法但单帧跳变物理不可能的合成变体 ==========
+  // 毒帧 A/B 的 week 恰好爆表所以走 L1；这里覆盖"仅损伤速度/位置/高度/航向
+  // 区"的未来变体：week 保持合法，靠 L2 拦截。
+  {
+    RawFrame base;
+    base.is88 = true;
+    base.lat = 305000000;   // 30.5 deg
+    base.lon = 1145000000;  // 114.5 deg
+    base.alt = 23000;       // 23.0 m
+    base.yaw = 1000;        // 10.986 deg
+    base.week = 2443;
+    base.tow_ms = 1000000;  // 帧距 10ms = 4000 ticks
+    const std::vector<uint8_t> g = build_frame(base);
+
+    RawFrame nxt = base;
+    nxt.tow_ms = base.tow_ms + 4000;
+    const std::vector<uint8_t> n = build_frame(nxt);
+
+    // 字节补丁辅助：改字段后重算整帧 XOR（保持"能骗过校验"的毒帧前提）
+    auto patched = [&n](std::size_t off, const std::vector<uint8_t> & le_bytes) {
+      std::vector<uint8_t> v = n;
+      for (std::size_t i = 0; i < le_bytes.size(); ++i) {
+        v[off + i] = le_bytes[i];
+      }
+      xor_fill(v, 0, v.size() - 1, v.size() - 1);
+      return v;
+    };
+    auto le16 = [](int16_t x) {
+      const uint16_t u = static_cast<uint16_t>(x);
+      return std::vector<uint8_t>{static_cast<uint8_t>(u & 0xFF), static_cast<uint8_t>(u >> 8)};
+    };
+    auto le32 = [](int32_t x) {
+      const uint32_t u = static_cast<uint32_t>(x);
+      std::vector<uint8_t> b(4);
+      for (int i = 0; i < 4; ++i) {
+        b[static_cast<std::size_t>(i)] = static_cast<uint8_t>(u >> (8 * i));
+      }
+      return b;
+    };
+
+    struct Variant
+    {
+      const char * name;
+      std::vector<uint8_t> bytes;
+      ins570d::RejectReason reason;
+    };
+    std::vector<Variant> variants = {
+      // 速度跳变 -96 m/s（毒帧 A 同款量级）
+      {"T11 vel jump", patched(37, le16(-31450)), ins570d::RejectReason::kVelJump},
+      // 位置跳变 +0.01 deg ≈ 1.1 km
+      {"T11 pos jump", patched(21, le32(base.lat + 100000)), ins570d::RejectReason::kPosJump},
+      // 高度跳变 +2000 m
+      {"T11 alt jump", patched(29, le32(base.alt + 2000000)), ins570d::RejectReason::kAltJump},
+      // 航向跳变 +60°（wrap 后 60° > 30°）
+      {"T11 yaw jump", patched(7, le16(static_cast<int16_t>(base.yaw + 5461))),
+       ins570d::RejectReason::kYawJump},
+    };
+
+    for (const auto & v : variants) {
+      ins570d::Parser p;
+      std::vector<ins570d::InsFrame> fr;
+      p.feed(g.data(), g.size(), fr);
+      p.feed(v.bytes.data(), v.bytes.size(), fr);
+      check_int(
+        (std::string(v.name) + " dropped").c_str(), static_cast<long long>(fr.size()), 1LL);
+      check_int(
+        (std::string(v.name) + " reason").c_str(), static_cast<long long>(p.last_reject_reason()),
+        static_cast<long long>(v.reason));
+    }
+
+    // 无误伤对照：未修改的正常下一帧必须接受
+    ins570d::Parser p_ok;
+    std::vector<ins570d::InsFrame> fr_ok;
+    p_ok.feed(g.data(), g.size(), fr_ok);
+    p_ok.feed(n.data(), n.size(), fr_ok);
+    check_int("T11 normal next frame accepted", static_cast<long long>(fr_ok.size()), 2LL);
+    check_int(
+      "T11 normal no implausible", static_cast<long long>(p_ok.implausible_count()), 0LL);
+  }
+
+  // ========== T12: 连续拒帧后自愈 + 流断开（tow 大间隙）豁免 ==========
+  // 注意用 88B 帧：63B 帧单帧喂入处于 [63,88) 等待区不立即产出，序列断言会错位。
+  {
+    RawFrame base;
+    base.is88 = true;
+    base.lat = 305000000;
+    base.week = 2443;
+    base.tow_ms = 1000000;
+    const std::vector<uint8_t> g = build_frame(base);
+
+    // 连续两帧速度跳变：第二帧因解除武装被无条件接受（自愈上限：单次损伤最多误杀 0 帧）
+    RawFrame poisoned = base;
+    poisoned.tow_ms = base.tow_ms + 4000;
+    poisoned.vd = 8000;  // +24.4 m/s，超 kVelJumpMaxMps
+    const std::vector<uint8_t> bad = build_frame(poisoned);
+
+    // 流断开：tow +40s（> kStreamGapNanos=30s）+ 位置大跳变，应走豁免路径接受
+    RawFrame resumed = base;
+    resumed.tow_ms = base.tow_ms + 160000;
+    resumed.lat = base.lat + 500000;  // +0.05 deg ≈ 5.6 km（断流期间真实移动）
+    const std::vector<uint8_t> gap = build_frame(resumed);
+
+    ins570d::Parser p;
+    std::vector<ins570d::InsFrame> fr;
+    p.feed(g.data(), g.size(), fr);          // 武装
+    p.feed(bad.data(), bad.size(), fr);      // 拒帧 + 解除武装
+    p.feed(bad.data(), bad.size(), fr);      // 解除武装 -> 无条件接受
+    p.feed(gap.data(), gap.size(), fr);      // 大间隙 -> 豁免连续性
+    check_int("T12 self-heal sequence", static_cast<long long>(fr.size()), 3LL);
+    check_int("T12 implausible", static_cast<long long>(p.implausible_count()), 1LL);
+  }
+
+  // ========== T13: L1 值域门边界（week 上下界 / 高度界 / hp 界） ==========
+  {
+    // week=2399 拒 / 2400 收 / 4000 收 / 4001 拒
+    for (auto [wk, want_accept] : std::vector<std::pair<uint32_t, bool>>{
+           {2399, false}, {2400, true}, {4000, true}, {4001, false}}) {
+      RawFrame r;
+      r.week = wk;
+      ins570d::Parser p;
+      std::vector<ins570d::InsFrame> fr;
+      const std::vector<uint8_t> b = build_frame(r);
+      p.feed(b.data(), b.size(), fr);
+      p.flush(fr);
+      check_int(
+        (std::string("T13 week=") + std::to_string(wk)).c_str(),
+        static_cast<long long>(fr.size()), want_accept ? 1LL : 0LL);
+      if (!want_accept) {
+        check_int(
+          "T13 week reason", static_cast<long long>(p.last_reject_reason()),
+          static_cast<long long>(ins570d::RejectReason::kWeekRange));
+      }
+    }
+
+    // 高度 10000.000 m 收 / 10000.001 m 拒（缩放 1e-3 m/LSB；毒帧 A 实测 149 万 m）
+    for (auto [alt_raw, want_accept] : std::vector<std::pair<int32_t, bool>>{
+           {10000000, true}, {10000001, false}}) {
+      RawFrame r;
+      r.alt = alt_raw;
+      ins570d::Parser p;
+      std::vector<ins570d::InsFrame> fr;
+      const std::vector<uint8_t> b = build_frame(r);
+      p.feed(b.data(), b.size(), fr);
+      p.flush(fr);
+      check_int(
+        "T13 alt boundary", static_cast<long long>(fr.size()), want_accept ? 1LL : 0LL);
+    }
+
+    // 88B 帧高精度纬度爆表 -> kHpRange
+    RawFrame r_hp;
+    r_hp.is88 = true;
+    r_hp.hp_lat = 100000000000LL;  // 1000 deg
+    {
+      ins570d::Parser p;
+      std::vector<ins570d::InsFrame> fr;
+      const std::vector<uint8_t> b = build_frame(r_hp);
+      p.feed(b.data(), b.size(), fr);
+      p.flush(fr);
+      check_int("T13 hp range dropped", static_cast<long long>(fr.size()), 0LL);
+      check_int(
+        "T13 hp reason", static_cast<long long>(p.last_reject_reason()),
+        static_cast<long long>(ins570d::RejectReason::kHpRange));
+    }
+  }
+
+  // ========== T14: L3 戳跳变守卫（ins570d::stamp_jump_ok，节点层所用纯函数） ==========
+  {
+    const int64_t G1s = 1000000000LL;  // 1s in ns
+
+    // 首帧（无上一采信值）恒放行：授时编排的初始大步进是设计行为
+    check_bool("T14 first frame allowed", ins570d::stamp_jump_ok(G1s, 0LL), true);
+    check_bool("T14 first frame far future", ins570d::stamp_jump_ok(1LL << 60, 0LL), true);
+
+    // 正常 10ms 帧距
+    check_bool("T14 normal 10ms", ins570d::stamp_jump_ok(G1s + 10000000LL, G1s), true);
+
+    // 边界：恰好 +2s 放行，+2s+1ns 拒
+    check_bool(
+      "T14 boundary +2s ok",
+      ins570d::stamp_jump_ok(G1s + ins570d::kMaxStampJumpNanos, G1s), true);
+    check_bool(
+      "T14 boundary +2s+1ns reject",
+      ins570d::stamp_jump_ok(G1s + ins570d::kMaxStampJumpNanos + 1, G1s), false);
+
+    // 毒帧量级（week 毒化 -> 数千年级跳变）必拒
+    check_bool("T14 poison-scale reject", ins570d::stamp_jump_ok(1LL << 60, G1s), false);
+
+    // 负向（倒退）不归此守卫管：节点保序回退处理
+    check_bool("T14 backward not guarded", ins570d::stamp_jump_ok(G1s - 10000000LL, G1s), true);
   }
 
   std::printf("\n==== eqm5_ins570d protocol selftest: %d passed, %d failed ====\n", g_pass, g_fail);

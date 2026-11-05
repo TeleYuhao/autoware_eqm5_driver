@@ -112,6 +112,64 @@ struct InsFrame
   double gps_tow_seconds() const { return static_cast<double>(gps_tow_ms) * 0.00025; }
 };
 
+// ---- 合理性门（2026-11 实车毒帧回归，见 selftest T10~T13 与 .scratch/ins-poison-frames）----
+// 串口链路偶发字节损伤会产生"整帧 XOR 仍通过"的毒帧（塌缩/插入的字节恰为 0x00，
+// 不参与异或）。真实案例曾发布 alt=1,493,235m、hp 纬度=-21.6 亿 deg、week=327793
+// （打穿授时步进把主机钟带飞 ~6300 年）。门分两层：
+//   L1 值域门：i16 缩放字段（姿态/角速度/加速度/速度）数值天然有界不可能爆表，
+//     只有 i32/i64/u32 字段（位置/高度/GPS 时间）能异常，逐一卡界；
+//   L2 连续性门：10ms 帧间隔下单帧跳变物理不可能（所列阈值对应数百 g 量级），
+//     用上一 accepted 帧做参考；tow 差超 30s 视为流断开，跳过检查并重定向参考帧；
+//     拒帧后解除武装，下一帧无条件接受（自愈，避免级联拒帧）。
+// 门失败帧不产出、不计数到 xor_fail（那是校验层），单独计 implausible。
+constexpr uint32_t kWeekMin = 2400;  // 2025-10 前的周数正常流不会出现（冷启动 week=0 也拦）
+constexpr uint32_t kWeekMax = 4000;  // ~2076 年，防损伤周数（实测毒帧 327793 / 4.26e9）
+constexpr double kLatMaxDeg = 90.0;
+constexpr double kLonMaxDeg = 180.0;
+constexpr double kAltMaxM = 10000.0;         // |alt|≤此值放行（边界值含 10000.0）；实测毒帧 1.49e6 m
+constexpr double kPosJumpMaxM = 100.0;       // 10ms 内 100m = 36000 km/h
+constexpr double kAltJumpMaxM = 10.0;        // 10ms 内 10m = 1000 m/s 垂直速度
+constexpr double kVelJumpMaxMps = 20.0;      // 10ms 内 20m/s = ~200 g
+constexpr double kYawJumpMaxDeg = 30.0;      // 10ms 内 30° = 3000°/s，陀螺满量程 300°/s
+// 流断开豁免阈值：短于 30s 的串口中断期间车辆物理运动仍连续（10m/s × 30s =
+// 300m，超 L2 位置界则最多拒恢复后首帧并自愈），连续性检查始终执行；超过
+// 30s（重连/设备重启）才豁免一次。 tow 单帧毒化（≤30s 级跳变）因此同样被
+// 值域连续性覆盖。
+constexpr int64_t kStreamGapNanos = 30000000000LL;
+
+// 拒帧原因（诊断可见性：链路统计/日志/selftest 断言用）。
+enum class RejectReason
+{
+  kNone = 0,
+  kWeekRange,  // L1: GPS 周数越界
+  kPosRange,   // L1: 经纬度越界
+  kAltRange,   // L1: 高度越界
+  kHpRange,    // L1: 88B 帧高精度经纬度越界
+  kPosJump,    // L2: 标准位置单帧跳变超限
+  kHpJump,     // L2: 高精度位置单帧跳变超限（仅相邻两帧均 88B 时检查）
+  kAltJump,    // L2: 高度单帧跳变超限
+  kVelJump,    // L2: 速度单帧跳变超限
+  kYawJump,    // L2: 航向单帧跳变超限（wrap 后）
+};
+
+// RejectReason 的短名（链路统计/日志用，"none" 表示无拒绝）。
+inline const char * reject_reason_name(RejectReason r)
+{
+  switch (r) {
+    case RejectReason::kWeekRange: return "week_range";
+    case RejectReason::kPosRange: return "pos_range";
+    case RejectReason::kAltRange: return "alt_range";
+    case RejectReason::kHpRange: return "hp_range";
+    case RejectReason::kPosJump: return "pos_jump";
+    case RejectReason::kHpJump: return "hp_jump";
+    case RejectReason::kAltJump: return "alt_jump";
+    case RejectReason::kVelJump: return "vel_jump";
+    case RejectReason::kYawJump: return "yaw_jump";
+    case RejectReason::kNone: break;
+  }
+  return "none";
+}
+
 // FLU 姿态（rad，REP-103：x 前 y 左 z 上；yaw 为 ENU 航向，东偏北逆时针为正）。
 struct FluRpy
 {
@@ -196,6 +254,19 @@ inline int64_t gps_week_tow_to_unix_nanos(uint32_t gps_week, double tow_seconds)
          static_cast<int64_t>(std::llround(tow_seconds * 1e9)) - kGpsUtcLeapNanos;
 }
 
+// ---- L3 戳跳变守卫（节点层 make_stamp 用；纯函数以便 selftest T14 覆盖）----
+// 10ms 帧距下正向跳变超过 2s 的"采样"物理不可能，判定为漏网损伤帧（如周数
+// 落在值域门区间内的 tow 前跳毒帧）。不采信即：不打戳、不更新 last_stamp、
+// 不触发授时步进（否则主机钟会被带飞，2026-11-04 实车毒帧教训）。
+// 负向（时间倒退）由节点保序回退处理，不在此判定；首帧（last_accepted_ns
+// == 0）恒放行——授时编排的初始大步进是设计行为。
+inline constexpr int64_t kMaxStampJumpNanos = 2000000000LL;  // 2s
+
+inline bool stamp_jump_ok(int64_t ns, int64_t last_accepted_ns)
+{
+  return last_accepted_ns == 0 || ns - last_accepted_ns <= kMaxStampJumpNanos;
+}
+
 // 流式解析器：feed 进原始字节，吐出校验通过的完整帧。
 // 同步 / 判长算法基于参考实现 main.cpp:186-262，有一处刻意差异：
 //   搜 0xBD -> 校验 BD DB 0B -> 缓冲 >= 88 时先试 88 再试 63 的整帧 XOR；
@@ -218,16 +289,35 @@ public:
 
   // 帧头匹配但整帧 XOR 校验失败的次数（串口质量诊断用）。
   std::size_t xor_fail_count() const { return xor_fail_count_; }
+  // 值域/连续性门拒绝的帧数（链路损伤毒帧，见 RejectReason 注释）。
+  std::size_t implausible_count() const { return implausible_count_; }
+  // 最近一次拒帧原因（implausible_count 增长时读它定位是哪道门）。
+  RejectReason last_reject_reason() const { return last_reject_reason_; }
   // 当前缓冲字节数（未凑满一帧的尾部）。
   std::size_t buffered_bytes() const { return buf_.size(); }
+
+  // 仅解码不做合理性门（selftest 的解码边界覆盖用测试钩子；生产路径一律走
+  // feed/flush，不要用它绕过毒帧门）。len 必须 63 或 88。
+  void decode_raw(const uint8_t * data, std::size_t len, InsFrame & out) const;
 
 private:
   bool xor_ok_(const uint8_t * f, std::size_t frame_length) const;
   void decode_(const uint8_t * f, std::size_t frame_length, InsFrame & out) const;
+  // L1 值域门：位置/高度/GPS 时间逐字段卡界（i16 缩放字段天然有界不需查）。
+  RejectReason range_ok_(const InsFrame & f) const;
+  // L2 连续性门：与上一 accepted 帧比物理不可能的单帧跳变。
+  RejectReason continuity_ok_(const InsFrame & f) const;
+  // feed/flush 共用的门入口：过门则更新 L2 参考帧并返回 true（可发布），
+  // 拒帧则计数、记录原因、解除武装并返回 false。
+  bool gate_(const InsFrame & frame);
 
   double gravity_;
   std::vector<uint8_t> buf_;
   std::size_t xor_fail_count_;
+  std::size_t implausible_count_ = 0;
+  RejectReason last_reject_reason_ = RejectReason::kNone;
+  InsFrame last_accepted_{};       // L2 参考帧（最近一个通过全部门限的帧）
+  bool continuity_armed_ = false;  // 拒帧后解除，下一帧无条件接受并重新武装
 };
 
 }  // namespace ins570d

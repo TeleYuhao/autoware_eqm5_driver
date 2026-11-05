@@ -65,7 +65,15 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
 ## 已知坑
 
 - **INS 波特率两档并存**：预期 63B 帧@150Hz@115200，但既有参考链路按 230400
-  部署；两档都做成了 launch 参数，以 `tools/capture_verify.py` 抓包实测为准
+  部署；两档都做成了 launch 参数，以 `tools/capture_verify.py` 抓包实测为准。
+  **2026-10/11 抓包实测口径：实机 88B@100Hz@115200（tow 每帧整 40 tick）**，
+  150Hz 预期作废；帧率判读以 tow 步进为准
+- **INS 毒帧门**：串口链路偶发字节损伤会产生 XOR 仍通过、内容爆表的帧
+  （2026-11-04 实证：曾发布 alt=149 万 m、week=327793 打穿授时步进）。
+  协议层 L1 值域门 + L2 连续性门拒收计数，节点层 L3 戳跳变守卫保护主机钟；
+  链路统计 `implausible` 持续增长 = 链路劣化信号，排查清单见
+  `.scratch/ins-poison-frames/`。改门限/门逻辑必跑 selftest（T10~T13 真实毒帧回归）；
+  抓包异常值定位用 `tools/analyze_values.py`（值域分布/跳变/L1 口径复核）
 - 相机话题名视构建版本而定：当前为 Autoware 风格
   `/sensing/camera/camera_0N/image/compressed`，旧固件为 `/cam<N>/compressed`，
   以 `ros2 topic list` 实际输出为准

@@ -101,9 +101,15 @@ std::size_t Parser::feed(const uint8_t * data, std::size_t n, std::vector<InsFra
 
     InsFrame frame;
     decode_(buf_.data(), frame_length, frame);
-    out.push_back(frame);
-    ++produced;
     buf_.erase(buf_.begin(), buf_.begin() + static_cast<std::ptrdiff_t>(frame_length));
+
+    // 毒帧门（L1 值域 + L2 连续性）：XOR 通过不代表内容可信——链路字节损伤
+    // 产生的 0x00 塌缩帧同样通过整帧异或（2026-11-04 实车抓包实证，见头文件
+    // RejectReason 注释与 selftest T10~T13）。拒帧不产出、不与 xor_fail 混计。
+    if (gate_(frame)) {
+      out.push_back(frame);
+      ++produced;
+    }
   }
   return produced;
 }
@@ -122,9 +128,11 @@ std::size_t Parser::flush(std::vector<InsFrame> & out)
     }
     InsFrame frame;
     decode_(buf_.data(), frame_length, frame);
-    out.push_back(frame);
-    ++produced;
     buf_.erase(buf_.begin(), buf_.begin() + static_cast<std::ptrdiff_t>(frame_length));
+    if (gate_(frame)) {  // 尾部毒帧同样拦截（门与 feed 一致，含连续性参考帧）
+      out.push_back(frame);
+      ++produced;
+    }
   }
   return produced;
 }
@@ -215,6 +223,93 @@ void Parser::decode_(const uint8_t * f, std::size_t frame_length, InsFrame & o) 
     o.accel_ng_y_mps2 = static_cast<double>(rd_i16(f + 82)) * (12.0 / 32768.0) * gravity_;
     o.accel_ng_z_mps2 = static_cast<double>(rd_i16(f + 84)) * (12.0 / 32768.0) * gravity_;
   }
+}
+
+void Parser::decode_raw(const uint8_t * data, std::size_t len, InsFrame & out) const
+{
+  decode_(data, len, out);
+}
+
+RejectReason Parser::range_ok_(const InsFrame & f) const
+{
+  // 只有 i32/i64/u32 字段能爆表（姿态/角速度/加速度/速度是 i16 缩放，数值
+  // 天然有界），逐项卡界；阈值依据见头文件常量注释。
+  if (f.gps_week < kWeekMin || f.gps_week > kWeekMax) {
+    return RejectReason::kWeekRange;
+  }
+  if (std::fabs(f.latitude_deg) > kLatMaxDeg || std::fabs(f.longitude_deg) > kLonMaxDeg) {
+    return RejectReason::kPosRange;
+  }
+  if (std::fabs(f.altitude_m) > kAltMaxM) {
+    return RejectReason::kAltRange;
+  }
+  if (f.frame_length == kFrameLen88) {
+    if (std::fabs(f.hp_latitude_deg) > kLatMaxDeg || std::fabs(f.hp_longitude_deg) > kLonMaxDeg) {
+      return RejectReason::kHpRange;
+    }
+  }
+  return RejectReason::kNone;
+}
+
+RejectReason Parser::continuity_ok_(const InsFrame & f) const
+{
+  const InsFrame & p = last_accepted_;
+
+  // 流断开（串口重连/设备重启，tow 差超 30s）：跳过连续性检查，接受后参考帧
+  // 随接受流程自然重定向。
+  const int64_t ns_now = gps_week_tow_to_unix_nanos(f.gps_week, f.gps_tow_seconds());
+  const int64_t ns_prev = gps_week_tow_to_unix_nanos(p.gps_week, p.gps_tow_seconds());
+  if (ns_now > ns_prev ? ns_now - ns_prev > kStreamGapNanos : ns_prev - ns_now > kStreamGapNanos) {
+    return RejectReason::kNone;
+  }
+
+  // 标准位置：等距柱状近似即可（10ms 帧距下判断百米量级跳变不需要椭球精度）。
+  const double cos_lat = std::cos(p.latitude_deg * kDeg2Rad);
+  const double d_n = (f.latitude_deg - p.latitude_deg) * 111320.0;
+  const double d_e = (f.longitude_deg - p.longitude_deg) * 111320.0 * cos_lat;
+  if (std::sqrt(d_n * d_n + d_e * d_e) > kPosJumpMaxM) {
+    return RejectReason::kPosJump;
+  }
+  if (std::fabs(f.altitude_m - p.altitude_m) > kAltJumpMaxM) {
+    return RejectReason::kAltJump;
+  }
+  if (
+    std::fabs(f.vel_north_mps - p.vel_north_mps) > kVelJumpMaxMps ||
+    std::fabs(f.vel_east_mps - p.vel_east_mps) > kVelJumpMaxMps ||
+    std::fabs(f.vel_down_mps - p.vel_down_mps) > kVelJumpMaxMps) {
+    return RejectReason::kVelJump;
+  }
+  // 航向：wrap 后比角差（上电重初始化的一帧大跳会被拒一次，随后自愈）。
+  if (std::fabs(wrap_pi((f.yaw_deg - p.yaw_deg) * kDeg2Rad)) > kYawJumpMaxDeg * kDeg2Rad) {
+    return RejectReason::kYawJump;
+  }
+  // 高精度位置：仅相邻两帧均为 88B 时可比（63B 帧该字段是默认 0）。
+  if (f.frame_length == kFrameLen88 && p.frame_length == kFrameLen88) {
+    const double cos_hp_lat = std::cos(p.hp_latitude_deg * kDeg2Rad);
+    const double d_hn = (f.hp_latitude_deg - p.hp_latitude_deg) * 111320.0;
+    const double d_he = (f.hp_longitude_deg - p.hp_longitude_deg) * 111320.0 * cos_hp_lat;
+    if (std::sqrt(d_hn * d_hn + d_he * d_he) > kPosJumpMaxM) {
+      return RejectReason::kHpJump;
+    }
+  }
+  return RejectReason::kNone;
+}
+
+bool Parser::gate_(const InsFrame & frame)
+{
+  RejectReason reject = range_ok_(frame);
+  if (reject == RejectReason::kNone && continuity_armed_) {
+    reject = continuity_ok_(frame);
+  }
+  if (reject != RejectReason::kNone) {
+    ++implausible_count_;
+    last_reject_reason_ = reject;
+    continuity_armed_ = false;  // 解除武装：下一帧无条件接受（自愈，防级联拒帧）
+    return false;
+  }
+  last_accepted_ = frame;
+  continuity_armed_ = true;
+  return true;
 }
 
 }  // namespace ins570d
