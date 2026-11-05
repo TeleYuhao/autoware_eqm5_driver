@@ -91,3 +91,9 @@ cp /home/nvidia/autoware/cyclonedds.xml.bak-20261106 /home/nvidia/autoware/cyclo
 
 **回机房分析入口**：真车 tegrastats vs 回放态 L1 对照 → 定版优化路线
 （闭合票 10/02；INS 复测入票 06）
+
+## 出车门禁（2026-11-06 07:15 通过）
+
+生产合并后 cyclonedds.xml 本尊端到端验证：13 传感节点全载、0 错误行、
+concatenated 7.45Hz 流动（与台架基线/变体范围一致）、容器 ~0.97 核处理中。
+**出车放行**。产物 l1_produri_20261106_070259/。
