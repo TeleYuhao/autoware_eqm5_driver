@@ -50,3 +50,23 @@ E1 脚本清理不完整（漏独立节点）→ v5/v6/v7 三代孤儿栈累积
 - [ ] v9 干净回放：雷达链 0→? 为票 10 DDS A/B 与 voxel 0.1 的
       可信对照点
 - [ ] 上车批照旧（真车 tegrastats 裁决饱和度）
+
+## 2026-11-06 00:58 v9 补充（干净机+参数修复后）
+
+- 直启 lidar.launch.xml（launch_driver:=false）：**13 传感节点全部加载 ✓**
+  （四路 crop×2/ring + concat，distortion 按链路参数 false 不发射）
+- 直启 pointcloud_preprocessor.launch.py：**17 节点全载（含修复后的
+  4 个畸变校正器 ✓✓ 参数修复生效）**
+- **但 v9 全栈仍只发射 3 个传感节点**（front crop×2 + concat）——
+  与直启形成稳定复现的差异，v5→v9 五轮一致
+- v9 期间直测：raw_ex 6.72Hz、self_cropped/mirror_cropped 有流
+  （front 裁剪链活着）→ 断点在 ring_outlier 之后的 before_sync
+  （rear/left/right 无链 + front 无 ring → concat 永远凑不齐）
+- v9 probe 连相机都记 0（v8 同话题 5.66Hz）——v9 的 probe/decompress
+  也有独立问题，待查
+- **结论：3/13 发射异常是雷达链断流总根因，隔离在
+  tier4_sensing_component → sensing.launch.xml → lidar.launch.xml
+  → pointcloud_preprocessor.launch.py 的 include/参数流里；
+  直启等价物已验证可载满 13 节点。晨间任务：沿 include 链逐级
+  二分（先直启 sensing.launch.xml，再 tier4_sensing_component），
+  修复后 v9b 重测**
