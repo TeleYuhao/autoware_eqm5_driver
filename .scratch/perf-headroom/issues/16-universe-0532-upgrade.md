@@ -111,3 +111,13 @@ eqm5 自有包（sensor_kit/vehicle 上游目录全被 COLCON_IGNORE 遮蔽）�
   matplotlib/cython/Deprecated + acados_template editable → 续跑 colcon
 - 教训：容器内自建环境（/opt/acados venv）镜像重建后易碎，备份
   /mnt/acados-backup 同样带坏链接
+
+## 2026-11-06 回归中间态
+
+- 全栈构建✓(universe 505 包 BUILD_EXIT=0 / description 8 包 / driver EXIT=0)
+- 首轮 L1 0.53: 13/13 节点满载、零异常、concat 6.51Hz(方差内)、
+  **整机 busy 1.50 核 vs 0.51 基线 2.24 核(-33%)**
+- 容器级计费采样器终版: cgroup cpu.stat 直读(usage+user/system 细分,
+  根除 pgrep PID 游戏: ros2 run 包装进程/自匹配两类坑)
+- 双链器材就绪: 容器内 /tmp/cuda_poc 文件齐全, 比较器所需 cuda_blackboard
+  0.5 两头文件原样存在
