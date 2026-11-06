@@ -155,3 +155,21 @@ row_step 重算、CUDA 链 0.53 静态参数适配（launch 侧）
   true+L1 复测 ②传输修复→cuda_pointcloud_preprocessing 翻 true ③透传/
   下游加固→use_cuda_ground_segmentation 翻 true; 每步宿主 tegrastats GR3D
   + cgroup 计费回填本票
+
+## 2026-11-07 深挖修正与剩余嫌疑（自查有错必纠）
+
+- **撤回"时戳互差 36.6s/1.17s"证据**: 探针以 BEST_EFFORT 晚加入大流量话题,
+  各话题 discovery 完成时刻不同 → "首见时戳差"实为到达差, 非数据差。
+  该证据作废, 时戳匹配窗假设不再成立。
+- matcher 代码确认 CPU/CUDA 共享（cuda_collector_matcher.cpp 只是
+  AdvancedCollectorMatcher<CudaPointCloud2Traits> 显式实例化）→
+  "matcher 行为不一致"表述不精确: 代码同源, 差异在**实例化的 traits 层**
+  （collector 生命周期里的 CUDA mem pool 分配/CudaBlackboardSubscriber
+  投递节奏）
+- get_transform_to_output_frame 确认: frame_id==output_frame 直接返回单位阵,
+  drop 路径对 base_link 标注的输入不可达——null 警告的直接成因仍待上游级
+  调试（collector 生命周期与 traits 分配交互）
+- **剩余嫌疑收敛**: CUDA traits 的 collector 分配/投递节奏（match 代码同源
+  前提下, 2.x Hz vs 7.2Hz 的唯一差异层）
+- 对上游 issue 包的修订方向: 删除时戳互差论据, 换为"同 matcher 模板、
+  差异在 CUDA traits 实例化层"的精确表述（upstream-issue 文件待改）
