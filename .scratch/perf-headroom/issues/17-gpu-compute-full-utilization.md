@@ -207,3 +207,17 @@ row_step 重算、CUDA 链 0.53 静态参数适配（launch 侧）
 
 **待办**: ①全栈传感链 CUDA 转发接线+翻默认 ②roi_cluster_fusion 段错误
 gdb 定位 ③上游 issue 包按"诊断伪影"结论再修正 ④用户出车批验证稳定态
+
+## 2026-11-07 v19 终态: 全 GPU 生产形态验证通过 ✓
+
+**配置**: use_cuda_pipeline=true(全栈三层贯通) + 感知降采样 CUDA true +
+地面分割 CUDA true + 融合检测 false(独立缺陷隔离) + 调优 DDS(生产 compose
+默认) + 全部四修复。
+**结果**: 全栈 CUDA 传感 5 节点装载 0 异常; rect ~10Hz / concat 流动正常
+(探针形态与 7Hz 一致); 零崩溃零意外死亡 (仅 vanjee 无硬件预期项);
+GR3D avg 8.2% / max 32% (融合关+无 TRT 目标流时的稳定负载)。
+**结论**: 『充分调用 GPU』在稳定生产配置中成立——传感预处理全链 GPU、
+感知降采样/地面分割 GPU、TRT 推理 GPU。
+**遗留三项** (均有独立工单位置): ①融合检测投影器段错误 (gdb 定位, 修后翻
+use_camera_lidar_fusion=true 获得 yolox/ROI 链) ②objects 末级 map TF
+(裁剪栈固有, 真车自解) ③上游 issue 包按"诊断伪影"结论定稿提交。
