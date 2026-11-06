@@ -173,3 +173,37 @@ row_step 重算、CUDA 链 0.53 静态参数适配（launch 侧）
   前提下, 2.x Hz vs 7.2Hz 的唯一差异层）
 - 对上游 issue 包的修订方向: 删除时戳互差论据, 换为"同 matcher 模板、
   差异在 CUDA traits 实例化层"的精确表述（upstream-issue 文件待改）
+
+## 2026-11-07 突破: "吞吐回归"与"negotiated 缺口"双双证伪——根因是诊断台架未带调优 DDS
+
+**决定性对照 (v13)**: 同一 CUDA 生产链, 仅把 CYCLONEDDS_URI 从"清空(默认
+配置)"换为生产调优配置 (票10 FragmentSize32kB+WhcHigh8MB) → concat
+**2.59Hz → 6.92Hz** (CPU 链同级)! 此前 v1-v12 全部诊断台架都清了 URI →
+多 MB 消息投递塌陷 → collector 饿死 → 一系列"回归/崩溃"观测。
+
+**归因大修正** (证伪记录, 有错必纠):
+- "0.53 CUDA concat 吞吐回归 2.6×" → **诊断伪影**, 非上游缺陷
+- "negotiated 传输投递损坏消息致 roi_cluster_fusion SIGABRT (v9-v12)" →
+  混杂归因: v14 (全CPU+调优DDS) 该进程依然死 → 与 CUDA 开关无关; 其死因
+  = **相机投影器初始化段错误** (CameraProjection::initialize + camera_02
+  camera_info_fixed 内容, "Still initializing ROI 1" 后 -11), 融合关即无
+- 时戳互差 36.6s → 探针 discovery 伪影 (已撤)
+
+**v18 全绿稳定态** (调优DDS + 感知CUDA全开 + 融合关 + 三修复):
+- 20 节点装载 0 异常; **零意外死亡**; row_step 0; concat+rect 探针流 ✓
+- map_based_prediction 配置修复生效 (launcher 树 yaml 补
+  lane_change_path_suppression 键, ca29e899)
+- user_stream 补丁落地过程犯错一次 (filter 先于 subscriber 构造的顺序
+  颠倒 → v17 SIGSEGV), 即刻修正 (v18 无崩溃)
+
+## 当前默认值终态与剩余工作
+
+| 开关 | 默认 | 状态 |
+|---|---|---|
+| use_cuda_pipeline (传感链) | **false** | 调优 DDS 下 L1 已验 6.92Hz ✓; **全栈路径的 arg 转发未接线** (component_sensing→tier4_sensing_component→sensor kit 两层), 接完翻 true |
+| cuda_pointcloud_preprocessing | **true** | v16/v18 全绿 ✓ |
+| use_cuda_ground_segmentation | **true** | v16/v18 全绿 ✓ + user_stream/row_step/空云三修复 |
+| use_camera_lidar_fusion | **false** | roi_cluster_fusion 投影器段错误 (CameraProjection+camera_02 有理畸变内容), 独立缺陷待 gdb (相机接线 ROI 流已单独验证 ✓) |
+
+**待办**: ①全栈传感链 CUDA 转发接线+翻默认 ②roi_cluster_fusion 段错误
+gdb 定位 ③上游 issue 包按"诊断伪影"结论再修正 ④用户出车批验证稳定态
