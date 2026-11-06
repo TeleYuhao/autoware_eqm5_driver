@@ -91,3 +91,11 @@ eqm5 自有包（sensor_kit/vehicle 上游目录全被 COLCON_IGNORE 遮蔽）�
 2. cuda_blackboard 0.5.0 用 CUDA 12.9+ API `cudaStreamGetDevice`（容器
    CUDA 12.6）→ cuda_mem_pool_context.cpp 补丁为 `cudaGetDevice`（流建于
    当前设备，语义等价）→ 已续跑
+
+## 2026-11-06 kmod 2.4.1 落地完成（用户执行 sudo 脚本）
+
+- dkms: 2.3.3 remove（原模块 ACTIVE 卸载干净）→ 2.4.1 build/install ✓
+- modprobe 后 lsmod: agnocast 368640（旧 348160，新版本在跑）
+- modinfo: version=2.4.1, vermagic=5.15.148-tegra SMP preempt mod_unload
+  modversions aarch64 ✓
+- **agnocast 运行时就绪**——双链对照（票 14 变换级验证）无阻塞
