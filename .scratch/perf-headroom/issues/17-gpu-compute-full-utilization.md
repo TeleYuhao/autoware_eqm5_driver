@@ -109,3 +109,39 @@ row_step 重算、CUDA 链 0.53 静态参数适配（launch 侧）
 
 **结论维持**：use_cuda_pipeline 默认 false 是当前唯一负责任的选择；
 上游修复后翻参数即切。④agnocast 接线可进一步绕开 DDS 路径的不确定性。
+
+## 2026-11-07 ④agnocast 接线实施与终判
+
+**工程实施**（全部完成）:
+- ENABLE_AGNOCAST=1 重编 autoware_cuda_pointcloud_preprocessor（宏入三目标
+  flags, CMake 缓存不感知环境变量 → 需清包 build 目录强制重配——坑已记录）
+- heaphook 2.4.1 从源码构建: agnocast_heaphook 为 Rust crate + vendor 目录
+  缺失 + 网络受限 → 从本机 cargo 缓存手工 vendor 五 crate（libc/rlsf/cfg-if/
+  const-default/rustversion）+ 手写 .cargo-checksum.json, --offline 构建成功,
+  版本串 2.4.1 与 agnocastlib 精确匹配（/opt 旧 heaphook 2.3.3 会拒载）
+- 台架: agnocast_component_container_cie + LD_PRELOAD 新 heaphook +
+  use_cuda_pipeline:=true 生产链
+
+**终判数据**:
+| 项 | DDS 路径 | agnocast 路径 |
+|---|---|---|
+| 装载/异常 | 5/5, 0 | 5/5, 0 |
+| null 刷屏 | 0-数千（run-to-run 方差）| **0（传输清洁度被 agnocast 解决）** |
+| **concat 速率** | 2.59Hz | **2.07Hz——未改善** |
+| GR3D | avg 12.9%/max 99% | avg 5.1%/max 9%（低负载轮次）|
+
+**结论**:
+1. 吞吐回归 **与传输层无关**（DDS/agnocast 均 ~2Hz）——坐实瓶颈在 CUDA
+   concat matcher 内部（null 跳帧+周期复位），唯一解=上游 matcher 修复
+   （issue 证据包已备）。agnocast 解决的是传输清洁度（null 消失）,不解决吞吐。
+2. 感知侧两滤波（降采样/地面分割）在 0.53.2 **无 agnocast 支持**（降采样无
+  agnocast 代码路径; 地面分割上游已移除 #11960）→ agnocast 无法使能它们,
+  需上游为这些节点补 agnocast 订阅路径。
+3. ④工程资产保留: agnocast 化构建配置 + heaphook 2.4.1 vendor 构建法 +
+  agnocast 容器台架脚本, 上游补齐后即用。
+
+**票17 终态**: GPU 化的工程侧（开关/修复/验证/agnocast 构建）全部就绪;
+三个开关默认关的 blocker 全部为上游缺陷（concat matcher 吞吐 + negotiated
+传输 + 多字段透传/agnocast 缺支持）, 已逐一实证并有证据包。当前稳定态
+= CPU 预处理 + TRT GPU 推理（功能完整可出车）; GR3D 2× 提升的实验态证据
+在案, 上游任一缺口修复后翻参数即得。
