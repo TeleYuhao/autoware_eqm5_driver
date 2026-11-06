@@ -67,3 +67,27 @@
 5. 票 12 语义对照恢复（此前因票 14 残缺输出而撤销）
 
 ## Blocked by: 构建 + 用户 sudo（kmod）
+
+## 2026-11-06 下午: launch 层集成 + 首轮构建修复
+
+**eqm5_description 仓 launch 子树升级（7aa292af）**：fork 的 src/autoware_launch
+= 上游 0.51 基底 + eqm5 小 delta（全仓只有 2 提交），实际生效层是 src/ 根的
+eqm5 自有包（sensor_kit/vehicle 上游目录全被 COLCON_IGNORE 遮蔽）：
+- 子树替换为 0.53.0 基底 + COLCON_IGNORE×4 回填 + TLR per-camera param×2
+  + launch/tools 回填
+- component_perception.launch.xml：CUDA 降采样+voxel 0.1 默认值
+  （0.53 无 include 块可塞 arg override，改默认值等价）
+- autoware_eqm5.launch.xml：7 处组件引用改名 tier4_*_component → component_*
+  （tier4_autoware_api_component 上游未改名，保持）
+- **待全栈适配（已记录，不阻塞 L1 传感链）**：①相机接线 args（image_number/
+  image_raw0 等）0.53 已移除，相机感知 wiring 结构迁移待研究；②TLR param
+  per-camera → base/extra 新机制；③perception_mode arg 上游已删除
+- universe 层 autoware_launch 0.53.0 的 enable_2d_detection=true 已先期打好
+  （活跃 provider 为 universe 层，fork 层 COLCON_IGNORE 遮蔽）
+
+**首轮构建两处失败已修复**：
+1. agnocast-2.3.3.bak 留在 src 树内 → colcon 包名重复 4 秒退 → 移至
+   upgrade_053_backup
+2. cuda_blackboard 0.5.0 用 CUDA 12.9+ API `cudaStreamGetDevice`（容器
+   CUDA 12.6）→ cuda_mem_pool_context.cpp 补丁为 `cudaGetDevice`（流建于
+   当前设备，语义等价）→ 已续跑
