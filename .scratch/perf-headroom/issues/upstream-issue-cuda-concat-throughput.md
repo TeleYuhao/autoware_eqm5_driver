@@ -19,7 +19,7 @@
 | 各 cuda_pointcloud_preprocessor 单帧处理耗时 | front 2.1ms / rear 3.2ms / left 0.9ms / right 0.8ms | **非算力瓶颈** (GR3D max 28%) |
 | 各路 pointcloud_cuda 输出速率 | front 9-10 / rear 10 / left 5.5-6.6 / right 6.6-8.9 Hz | **速率随负载波动, 呈被下游消费速率反压特征** |
 | concat debug processing_time_ms | mean 3.77ms, **max 947ms** | 同步周期偶发长停顿 |
-| 输入时戳 (bag 录制原始值) | right 0 / front +58.9ms / **rear +1169.7ms** | 录制时戳互差达秒级 |
+| 输入时戳 | ~~实测撤回~~ (探针 BEST_EFFORT 晚加入的 discovery 伪影, 非数据差) | 不再作为论据 |
 | `transformed_raw_points[...] is nullptr, skipping pointcloud publish` | 对全部四源间歇出现; null 跳帧率与低输出率相关; **run-to-run 方差** (一轮 0 null 仍 2.59Hz) | **直接限速项** |
 
 ## 核心疑点
@@ -28,8 +28,10 @@
    → 整帧跳过 (`skipping pointcloud publish`)。null 率波动与 DDS 到达时序/
    集合器状态相关, 但即便无 null 轮次输出率仍显著低于 CPU 版 → collector/
    matcher 内部另有周期性 Reset/超时路径。
-2. 输入时戳秒级互差下 (录制时各雷达未做时间同步), CPU 版 matcher 仍能
-   7.2Hz 出数——两版 matcher 对"乱序/大偏差时戳"的容忍路径行为不一致。
+2. matcher 代码 CPU/CUDA 同源 (AdvancedCollectorMatcher<CudaPointCloud2Traits>
+   为共享模板的显式实例化), 差异只能在 **CudaPointCloud2Traits 实例化层**
+   (collector 生命周期的 CUDA mem pool 分配 / CudaBlackboardSubscriber 投递
+   节奏)——同代码同参数同输入, 2.x Hz vs 7.2Hz 的唯一剩余差异层。
 3. `keep_input_frame_in_synchronized_pointcloud: true` + `has_static_tf_only: true`
    配置下逐源变换本应恒等, transformed_raw_points 不应为 null。
 
