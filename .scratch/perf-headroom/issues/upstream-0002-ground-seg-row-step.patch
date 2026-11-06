@@ -1,0 +1,15 @@
+diff --git a/perception/autoware_ground_segmentation_cuda/src/cuda_scan_ground_segmentation/cuda_scan_ground_segmentation_filter.cu b/perception/autoware_ground_segmentation_cuda/src/cuda_scan_ground_segmentation/cuda_scan_ground_segmentation_filter.cu
+index 392740a804..7314b8e20c 100644
+--- a/perception/autoware_ground_segmentation_cuda/src/cuda_scan_ground_segmentation/cuda_scan_ground_segmentation_filter.cu
++++ b/perception/autoware_ground_segmentation_cuda/src/cuda_scan_ground_segmentation/cuda_scan_ground_segmentation_filter.cu
+@@ -716,6 +716,10 @@ void CudaScanGroundSegmentationFilter::extractPoints(
+   output.data = cuda_blackboard::make_unique<uint8_t[]>(output_size * output.point_step);
+   output.height = 1;
+   output.width = output_size;
++  // EQM5 patch 2026-11-06: row_step 必须随 width 重算——原代码原样复制输入
++  // row_step, 输出元数据自相矛盾 (width×point_step ≠ row_step), 下游 CPU
++  // 订阅者据其拒收/崩溃 (roi_cluster_fusion SIGABRT 台架 v9/v10 实证)
++  output.row_step = output_size * output.point_step;
+ 
+   // Get the points
+   CHECK_CUDA_ERROR(

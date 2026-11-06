@@ -1,0 +1,19 @@
+diff --git a/sensing/autoware_cuda_pointcloud_preprocessor/src/cuda_downsample_filter/cuda_voxel_grid_downsample_filter_node.cpp b/sensing/autoware_cuda_pointcloud_preprocessor/src/cuda_downsample_filter/cuda_voxel_grid_downsample_filter_node.cpp
+index 529c75efae..51db5dffea 100644
+--- a/sensing/autoware_cuda_pointcloud_preprocessor/src/cuda_downsample_filter/cuda_voxel_grid_downsample_filter_node.cpp
++++ b/sensing/autoware_cuda_pointcloud_preprocessor/src/cuda_downsample_filter/cuda_voxel_grid_downsample_filter_node.cpp
+@@ -53,6 +53,14 @@ CudaVoxelGridDownsampleFilterNode::CudaVoxelGridDownsampleFilterNode(
+ void CudaVoxelGridDownsampleFilterNode::cudaPointcloudCallback(
+   const cuda_blackboard::CudaPointCloud2::ConstSharedPtr msg)
+ {
++  // EQM5 patch 2026-11-06: 空点云守卫——0 点进核 → launch 配置非法
++  // (cudaErrorInvalidValue) → std::terminate 炸整个容器 (台架 v6 实证;
++  // eqm5 传感 concat 有 ~11% 空云率, L363 即 0-blocks 启动)
++  if (msg->width == 0 || msg->height == 0) {
++    RCLCPP_WARN_THROTTLE(
++      this->get_logger(), *this->get_clock(), 5000, "Empty input pointcloud, skipping filter");
++    return;
++  }
+   // The following only checks compatibility with xyzi
+   // (i.e., just check the first four elements of the point field are x, y, z, and intensity
+   // and don't care the rest of the fields)
