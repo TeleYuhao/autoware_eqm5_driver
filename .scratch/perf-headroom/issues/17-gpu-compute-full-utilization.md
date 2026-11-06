@@ -60,3 +60,34 @@
 - **③传感链 CUDA 不受传输缺口影响** (CudaPointCloud2→CudaPointCloud2 DDS
   直传已验证稳定: PAIR+L1 6-17Hz) → ③是当前最大稳定 GPU 增益, 继续推进
 - GR3D: v10-v12 avg 12.4-12.9% / max 99% (GPU 从近闲置到实质承载, ~2×)
+
+## 2026-11-06 23:20 ③生产切换实现完成——功能通过, 吞吐回归阻塞默认切换
+
+**实现**（全部已提交）:
+- pointcloud_preprocessor.launch.py 增 use_cuda_pipeline 分支（5 CUDA 节点
+  替代 CPU 13, 参数/裁剪框与 CPU 链同源, 0.53 静态必填补齐）
+- lidar.launch.xml 转发开关; L1 脚本接 CUDA_PIPELINE env（docker exec -e）
+- eqm5_sensor_kit_launch/config/cuda_concatenate_and_time_sync_node.param.yaml 入树
+
+**生产路径 L1 验证 (l1_voxel01_20261106_230624):**
+- 装载 5/5 ✓ 零异常 ✓ **null 0 / 空云 0**（比 0.51 POC 时代还干净）
+- 容器全包 0.801 核（CPU 链 0.954）; GR3D avg 8.7% / max 28%
+- **❌ concat 2.59Hz——0.53 CUDA prep 吞吐回归 2.6×**（CPU 链 6.7-7.2Hz;
+  0.51 CUDA 曾打平 6.5Hz; 处理耗时峰值 947ms/帧; GPU max 28% 非瓶颈）
+- 归因方向: 0.53 prep 重构管线（无条件变换级+按环排序 gather+input_bounds
+  校验）每帧计算/串行化开销增大——上游性能问题, 需要 profiling 定位
+
+**决策: use_cuda_pipeline 默认保持 false**（2.59Hz 会拖累下游感知）。
+功能与开关全部就绪, 上游吞吐问题解决后 `use_cuda_pipeline:=true` 即切。
+
+## GPU 充分化终态盘点（本轮目标）
+
+| 层 | 状态 |
+|---|---|
+| TRT 推理 (centerpoint/yolox) | GPU 常态 ✓ |
+| 传感链 CUDA | 功能就绪+验证过, 默认关（吞吐回归待上游）|
+| 感知降采样/地面分割 CUDA | 开关+修复就绪, 默认关（negotiated 传输缺口待 agnocast 接线）|
+| GR3D 证据 | 台架全开时 avg 12.4-12.9% / max 99%（基线 ~6%）|
+
+**上游-worthy 修复三件**（已在 universe 树, 随 0.53 树提交）: 空云守卫、
+row_step 重算、CUDA 链 0.53 静态参数适配（launch 侧）
