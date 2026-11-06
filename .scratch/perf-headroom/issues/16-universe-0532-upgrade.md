@@ -99,3 +99,15 @@ eqm5 自有包（sensor_kit/vehicle 上游目录全被 COLCON_IGNORE 遮蔽）�
 - modinfo: version=2.4.1, vermagic=5.15.148-tegra SMP preempt mod_unload
   modversions aarch64 ✓
 - **agnocast 运行时就绪**——双链对照（票 14 变换级验证）无阻塞
+
+## 2026-11-06 构建收尾: path_optimizer acados venv 修复中
+
+- 首轮全量构建 241/492 完成后 1 失败（autoware_path_optimizer）+11 中止（依赖链）
+- 根因：0.53 CMake 生成器走 `/opt/acados/.venv/bin/python3`，该 venv 符号链接
+  指向 `/usr/local/bin/python3`——镜像构建机的 python，本容器不存在（执行即
+  ENOENT，与 gmake "No such file or directory" 吻合）；0.51 上游 CMake 走系统
+  python，故旧构建未触发
+- 修复：容器装 python3.10-venv → 重建 .venv → 装 numpy/scipy/casadi/
+  matplotlib/cython/Deprecated + acados_template editable → 续跑 colcon
+- 教训：容器内自建环境（/opt/acados venv）镜像重建后易碎，备份
+  /mnt/acados-backup 同样带坏链接
