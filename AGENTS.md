@@ -113,10 +113,14 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   后台启动前先 `sudo -v` 缓存凭据
 - `camera_drive/demo` 的 frame_id 修复、camera_info 补齐等定制记录在
   `camera_drive/camera_drive_ros2_修改说明.md`
-- **授时编排**（时基权威见 `docs/ins570d-授时与时基统一方案.md` §6）：无参数
-  全启时 INS 最先启动、授时门放行后其余组件才启动；跳过/回滚用
-  `INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip`。单测在
-  `src/eqm5_ins570d/tools/test_*.sh`，改门逻辑必跑
+- **授时编排**（时基权威见 `docs/ins570d-授时与时基统一方案.md` §6/§7）：
+  无参数全启时 INS 最先启动、授时门放行后其余组件才启动；跳过/回滚用
+  `INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip`。门判据默认看 ins.log
+  （v1 软件步进）；`TIMESYNC_GATE_SOURCE=chrony` 切 v2 判据（GPSD/PPS 源
+  带 `*` 放行，公网 NTP 带 `*` 不放行），默认行为不变。
+  v2 部署/验证操作手册：`docs/授时v2-部署与验证说明.md`，工具
+  `.scratch/timesync/tools/`。单测在 `src/eqm5_ins570d/tools/test_*.sh`
+  （门 15 用例），改门逻辑必跑
 - **雷达设备时间勿开**：4 个 Vanjee yaml 的 `use_sensor_time` 默认 false；
   是否可切等 D1 判定（工具 `nebula_vanjee/tools/lidar_clock_verdict.py`，
   票 `.scratch/timesync/issues/02-*.md`），未同步时打开会把自由晶振漂移带进戳

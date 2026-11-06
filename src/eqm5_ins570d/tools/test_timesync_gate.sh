@@ -71,6 +71,75 @@ else
     echo "FAIL: 超时路径缺少告警文案, err='$err'"; fail_n=$((fail_n + 1))
 fi
 
+# =============================================================================
+# chrony 判据模式用例（票 08，2026-11-05）：TIMESYNC_GATE_SOURCE=chrony，
+# PATH 注入假 chronyc，输出由 FAKE_SOURCES 桩文件控制。
+# 判据：GPSD/PPS 源带 * → chrony_locked；否则超时。公网源名不得放行。
+# =============================================================================
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/chronyc" <<'EOF'
+#!/usr/bin/env bash
+# 假 chronyc：`-n sources` 输出 $FAKE_SOURCES 桩文件；`tracking` 固定输出
+# Leap Normal（leap 检查独立于 sources 判据）；其余参数输出空
+if [ "${2:-}" = "sources" ]; then
+    cat "${FAKE_SOURCES:-/dev/null}"
+elif [ "${1:-}" = "tracking" ]; then
+    printf 'Leap status     : Normal\n'
+fi
+EOF
+chmod +x "$TMP/bin/chronyc"
+
+# chrony 模式断言: $1=期望 reason, $2=超时秒, $3=桩文件, 其后追加 gate 参数
+expectc() {
+    local want="$1" tmo="$2" stub="$3"; shift 3
+    local out rc
+    out="$(PATH="$TMP/bin:$PATH" FAKE_SOURCES="$TMP/$stub" TIMESYNC_GATE_SOURCE=chrony \
+          bash "$GATE" "$TMP/log" "$tmo" 200 "$@" 2>"$TMP/err")"
+    rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "reason=$want"; then
+        echo "PASS: chrony reason=$want stub=$stub ${out}"
+        pass_n=$((pass_n + 1))
+    else
+        echo "FAIL: chrony 期望 reason=$want 实际 rc=$rc out='$out' err='$(cat "$TMP/err")'"
+        fail_n=$((fail_n + 1))
+    fi
+}
+
+# 行形态按真实 chrony 输出：refclock 行首 `#`（如 `#* GPSD` 锁定 / `#? GPSD` 未锁），
+# NTP server 行首 `^`（如 `^* cloudflare`）。2026-11-06 code-review 修正：原桩误用
+# NTP 形态 `^* GPSD`，而 GPSD/PPS 是 refclock，实车为 `#*`——正则已改 `^.\*`。
+printf '#* GPSD      0   4   377    10    -37ns[   -37ns] +/-  129ms\n' >"$TMP/src_locked_gpsd"
+printf '#* PPS       0   4   377    10    -37ns[   -37ns] +/-    1us\n' >"$TMP/src_locked_pps"
+printf -- '#? GPSD      0   4     0     -     +0ns[   +0ns] +/-    0ns\n' >"$TMP/src_unlocked"
+
+# --- 用例 9: GPSD refclock 源 synced（#*）→ 立即放行 chrony_locked ---
+expectc chrony_locked 10 src_locked_gpsd
+
+# --- 用例 10: PPS refclock 源 synced（#*）→ 立即放行 chrony_locked ---
+expectc chrony_locked 10 src_locked_pps
+
+# --- 用例 11: refclock 源未锁（#? GPSD）→ 不放行 → 超时 ---
+expectc timeout 2 src_unlocked
+
+# --- 用例 12: 公网 NTP 源 synced（^* cloudflare）也不得放行（判据限源名 GPSD|PPS） ---
+printf -- '^* cloudflare.ntp   3   6   377    53    -2ms[   -2ms] +/-  100ms\n' >"$TMP/src_ntp_locked"
+expectc timeout 2 src_ntp_locked
+
+# --- 用例 13: 空 sources / chronyc 不可用（桩输出空）→ 超时告警放行 ---
+expectc timeout 2 /dev/null
+
+# --- 用例 14: chrony 模式下 --skip 也秒放行 ---
+expectc skip 10 src_unlocked --skip
+
+# --- 用例 15: chrony 模式超时路径告警文案（stderr 人读） ---
+err="$(PATH="$TMP/bin:$PATH" FAKE_SOURCES="$TMP/src_unlocked" TIMESYNC_GATE_SOURCE=chrony \
+      bash "$GATE" "$TMP/log" 1 200 2>&1 >/dev/null)"
+if printf '%s' "$err" | grep -q '告警放行'; then
+    echo "PASS: chrony 超时告警文案存在"; pass_n=$((pass_n + 1))
+else
+    echo "FAIL: chrony 超时路径缺少告警文案, err='$err'"; fail_n=$((fail_n + 1))
+fi
+
 echo "----------------------------------------"
 echo "结果: $pass_n 通过, $fail_n 失败"
 exit $((fail_n > 0))

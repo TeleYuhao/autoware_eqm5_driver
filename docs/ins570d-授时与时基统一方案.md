@@ -230,10 +230,11 @@ timeout 三路径 + `--skip`）。terminals 版 INS 为 1 号标签，输出 tee
 | `TIMESYNC_GATE` | `wait` | 授时门（wait/skip） | `=skip` |
 | `TIMESYNC_GATE_TIMEOUT_S` | `60` | 门超时告警放行 | — |
 | `TIMESYNC_GATE_THRESHOLD_MS` | `200` | 门收敛阈值 | — |
-| `use_sensor_time`（雷达×4 yaml） | `false` | 雷达用包内设备时间 | 保持 false（D1 未判前勿动） |
+| `TIMESYNC_GATE_SOURCE`（环境变量，v2 票 08） | `ins` | 门判据：`chrony`=等 GPSD/PPS refclock 锁定（`#* ` 行形态），默认 `ins` 保持 v1 | unset |
+| `use_sensor_time`（雷达×4 yaml） | `false` | 雷达用包内设备时间 | 保持 false（D1 未判前勿动；判据升级见票 02） |
 | `CAMERA_STAMP_OFFSET_NS`（环境变量） | 未设(=0) | 相机戳整体平移(纳秒) | unset |
-| chrony | **建议 disable**（D2 待上车确认） | 公网 NTP 与步进共存策略 | `systemctl enable --now chrony` |
-| setcap CAP_SYS_TIME | **待部署**（D3 待上车确认） | 非 root 步进权限 | — |
+| chrony | ~~建议 disable~~ **已反转**（D2，§7.3）：GPSD+PPS 单源已部署（2026-11-06） | 见 §7 | 恢复备份 `chrony.conf.bak.*` |
+| setcap CAP_SYS_TIME | ~~待部署~~ **已降级**（§7.3）：仅 fallback 需要 | — | — |
 
 ### 6.3 验证工具与基线
 
@@ -258,3 +259,161 @@ timeout 三路径 + `--skip`）。terminals 版 INS 为 1 号标签，输出 tee
    2026-10-29 换官方 ARS408 驱动后前提已变：RadarTracks 自带 header（接收端
    打戳），`/sensing/radar/can_raw` 也已录包，若要做可直接用 can_raw 帧时刻
    校核，无需再改发布链路）。
+
+---
+
+## 7. 方案 v2：CPLD 硬授时（目标架构，2026-11-05 定案）
+
+> §1–§6 是 v1（INS 软件步进，已上车），其全部开关与回滚路径继续有效。
+> §7 是 v2 目标架构：域控（GEACX1，TZTEK，Orin + Xilinx Spartan6 CPLD）内置
+> 授时枢纽，用 **PPS 硬授时替代 200ms 软件步进**，并把雷达、相机一并拉进
+> 同一时基。依据：GEACX1 用户手册 V1.3 p50–64 + 2026-11-05 车机实测 +
+> grilling 定案（决策记录见各票 Comments）。
+> **本轮（2026-11-05）只产文档与票，不动代码/配置。**
+
+### 7.1 目标架构
+
+```
+INS570D（车标 GNSS，μs 级，唯一权威时源）
+   │ PPS(TTL)  ──> J2 (PPS_IN2)
+   │ GPRMC(RS232@115200) ──> D1 (RS232_RX_GPRMC_CON)
+   ▼
+ CPLD（时源三选一切换为"外部惯导"，官方脚本 510g_r3_0_external_time_service_RS232.py）
+   ├─ 对内：GPRMC→gpsd + PPS→chrony 锁定主机钟（替代软件步进，ms~μs 级维持）
+   ├─ 对外：PPS OUT(48Pin K2) + GPRMC(C1 RS232@9600 / E1/F1 RS485@9600)
+   │        → Vanjee 雷达 PPS+NMEA 口（若有，问卷 B1，票 11）
+   ├─ 对外：eno1 PTP grandmaster（PHC/onestep-sync 实测支持，雷达规格
+   │        背书 760=PTP/gPTP、750=NTP/PTP）→ 雷达 PTP 主线（票 11）
+   └─ 相机硬触发 + 上升沿锁存时间戳（10ns 级；SDK 已预留协议头
+      cpld_protocol_v1.h，未启用，票 12）
+```
+
+**时源决策**：INS570D 为权威时源（§1 结论不变：车上唯一绝对时源）；域控内置
+GPS 芯片（ATGM332D，蘑菇头天线）仅作台架调试与 ① 期软件栈验证的过渡源。
+
+### 7.2 域控授时硬件要点（GEACX1 手册 V1.3 摘录 + 实测）
+
+- **CPLD 时源三选一**，CPU 经 `/dev/ttyTHS1`@115200 协议切换：CPU 系统时间 /
+  内置 GPS / 外部惯导（J2=PPS TTL，D1=GPRMC RS232@115200）。
+- **PPS 时序**：脉宽 100ms、周期 1s，自振周期误差 ±2μs；GPRMC 在每个 PPS
+  上升沿后 250ms 开始发送、500ms 内发完（经典 PPS+NMEA 对时窗口）。
+- **失效保持**：第三方 PPS 丢失时 CPLD 按丢失前最后周期自振，恢复即对齐；
+  GPRMC 时间戳字段缺失且状态为 V 时，CPLD 每秒自加累进。即短时 GNSS 丢失
+  主机钟由 chrony 平滑维持，不会跳。
+- **相机硬触发**：触发间隔/正脉宽/相位差独立可配，trig1 为基准；上升沿锁存
+  时间戳，CPU 经 ttyTHS1 协议读回（须在一个触发周期内完成）。室外授时模式下
+  触发时间戳的时间源 = GPS 卫星时间。
+- **GPRMC 串口定案（2026-11-05 实测裁决，票 07）**：手册矛盾实测解——
+  **GPRMC 在 `/dev/ttyTHS4`@9600**（实读 `$GPRMC,...,V,...,010120,...`），p51 表
+  正确；p60/p64 的 ttyTHS1 指引与实际不符（ttyTHS1 是 cpld-test 配置口@115200，
+  手册精读阶段的"出厂默认在 ttyTHS1 输出"推断**不成立**，以实测为准）。
+  gpsd 配置：`device=/dev/ttyTHS4`@9600 + PPS 用 `/dev/pps1`。
+- **室内 2020 坑实锤**：实测 GPRMC 状态 V + 日期停在 `010120`（时间字段实时走），
+  与手册 p61"无信号从 2020-01-01 计时"一致——**授时门/chrony 接入必须校验
+  状态位 A + 日期合理域**，否则室内联调会把主机钟拨回 2020。
+- **PPS 内部链路定案（2026-11-05 实测，票 07）**：CPLD PPS → 专用 GPIO
+  （c2f0000.gpio#4，Edge 中断 `pps.-1`）→ **`nvpps` 驱动 → `/dev/pps1`**
+  （pps1 实测 1Hz、峰峰抖动 16μs、seq 连续；三串口 ldisc 全 0 排除 pps-ldisc
+  假说；nvpps 同时服务于 mttcan CAN 硬件时间戳与 nvethernet PTP）。
+  **域控内部 PPS 链路完全就绪，零接线零配置。**
+  CPLD 当前模式 = 内置 GPS 无信号态；固件 Ve53 build 20220518。
+- **硬触发配置与通道映射（2026-11-05 精读，票 12）**：配置语法
+  `sudo tztek-jetson-tool-cpld-test -d /dev/ttyTHS1 -t4 -c8 -f30 -w1000 -o 0`
+  （类型/通道/频率 Hz/脉宽 μs/相位偏移）；引脚↔外触发通道 G1=C4、H1=C5、
+  J1=C8、K1=C7、A3=C6、B3=C5（H1/B3 重复疑笔误）；8 路 GMSL2 = v1~v8 =
+  video0~video7。
+- **时源切换实操序列（2026-11-05 公开核查，票 09）**：
+  `sudo tztek-jetson-tool-cpld-test -d /dev/ttyTHS1 -t 3 -l 232 -b 9600`
+  （切外部惯导授时）→ 重启 gpsd → 重启 chrony。飞书 python 脚本（缺失待索取）
+  降为参数佐证，**"等脚本"阻塞解除**。参数完整语义在问卷 A2 一并索取。
+- **PTP 侧能力（2026-11-05 实测+核查，票 11 主线）**：雷达网段主机口 eno1 自带
+  PHC（ptp0），支持 hardware-transmit/receive + onestep-sync（gPTP 友好）；
+  ptp1/2/3/5 = PCIe 四口网卡（eth0/1/2/4）；linuxptp（ptp4l/pmc）未装需自装。
+  台架起步配置（社区公开，问卷 A7 问官方推荐）：`ptp4l -i eno1 -H -m
+  --step_threshold=1` + `phc2sys -s CLOCK_REALTIME -c eno1 -w -E linreg
+  -m -S 0.1`。雷达侧：760 规格背书 PTP/gPTP（**通信口 1000Base-T1 车载单对
+  以太网，需媒体转换器，路径延迟测量含它**）、750=NTP/PTP（NTP 可作 chrony
+  server 兜底，ms 级）；PPS+NMEA 未列入公开规格，降为并行问卷项；**必测包内
+  timestamp 字段填充行为**（格式/epoch/精度）。
+- **室内坑**：无 GNSS 信号时 `cgps` 时间从 2020-01-01 计时——授时门/验证
+  必须校验 GPRMC 状态位 A 与时间合理域（复用毒帧门 L1 值域思路），否则室内
+  联调会把主机钟拨回 2020。
+- **车机实测（2026-11-05）**：chrony 4.2 active 但 6 源全公网 NTP（残差
+  −11~−38ms，坐实 §6.2 D2 记录）；gpsd/cgps/gpsmon 未装；tztek 工具已齐
+  （cpld-test-jx0 1.2 / cpld-get-info / gps-flash-atgm332d 2.0 /
+  internal-trigger-camera 1.1），CPLD 固件 1.3；`/dev/pps0..5` 存在，其中
+  **pps1（虚拟设备 `pps.-1`，mode 1151，疑似串口线路规程 PPS）每秒活跃
+  assert（45000+）**——很可能 CPLD PPS 已物理进内核（串口 DCD 沿），
+  物理来源需 sudo 定位（票 07）；nvidia 用户不在 dialout 组，
+  ttyTHS0/1/4 不可访问（权限方案进票 07）；sudo 需密码。
+
+### 7.3 相对 v1 的三个反转
+
+| | v1（现行，§6） | v2（目标） |
+|---|---|---|
+| 主机钟源 | INS 软件步进（200ms 阈值） | CPLD PPS+GPRMC → gpsd+chrony 锁定 |
+| chrony | 对公网 NTP（~30ms 残差），D2 建议 disable | **GPSD+PPS refclock 单源，禁公网 NTP**（D2 正式反转） |
+| 授时门 | 等 ins.log 步进/收敛（票 01 实现） | 等 chrony 锁定（GPSD/PPS 源带 `*`，票 08 已离线开发：环境变量 `TIMESYNC_GATE_SOURCE=chrony` 启用，默认 `ins` 行为不变；判据限源名 GPSD/PPS，公网 NTP 带 `*` 不放行） |
+| INS 步进 | `sync_host_clock=true` 全启下发 | **默认关，代码留作 fallback**（回滚开关沿用） |
+
+**推导三点（随 v2 自动生效）**：
+- L3 跳变守卫保留，角色从"保主机钟"变为"保 fallback 路径"；毒帧门 L1/L2
+  不变（护 INS 话题戳）。毒帧对主机钟的威胁在 v2 下消失（步进不再管钟）。
+- **D3 setcap 降级**为 fallback 专属，非阻塞项。
+- **票 06**（INS GPS 打戳批量回退）上车复测照旧；分期②落地后其影响自动
+  降级——主机钟已被 PPS 锁定，回退戳同样落在正确时基上。
+
+### 7.4 分期（阻塞边见各票 Blocked by）
+
+1. **① 主机钟软件栈**（票 07/08/10）：gpsd+chrony 单源配置、串口权限、
+   pps1/ttyTHS 定位、授时门改造、步进退 fallback。用现有链路（CPLD 当前
+   时源）验证 gpsd+chrony 全链路，不动接线。
+2. **② INS 接线与 CPLD 时源切换**（票 09）：INS570D PPS/GPRMC 线束引出 →
+   J2/D1 → cpld-test 切外部惯导源（`-t 3 -l 232`，公开实证序列；飞书脚本降为
+   参数佐证）。
+3. **③ 雷达/相机**（票 11/12）：雷达主线转 **PTP**（760 规格背书 + eno1 PHC
+   onestep 实测，台架验证可先行），PPS+NMEA 降为并行问卷项；相机等 SDK
+   答复（问卷 A4/A5）后定。
+
+### 7.5 验收口径（2026-11-05 定案）
+
+1. **过程**：`chronyc sources` 中 GPSD/PPS 源带 `*` 锁定标志；`chronyc tracking`
+   无跳变告警。
+2. **结果**：既有录包 + `tools/timesync_check.py` 快检不劣于现行基线
+   （2026-10-26：lidar−IMU mean≈5ms/max≈10ms/无漂移）。**≥10min 正式 δ 基线
+   （`timesync_report.py`）待有录包条件时回填**（2026-11-05 暂无录包条件）。
+3. **回归**：INS selftest 136 项、授时门 `test_*.sh`、ARS408 selftest 全过。
+
+### 7.6 待确认事实清单（与票的挂靠）
+
+| 事实 | 现状 | 挂靠 |
+|---|---|---|
+| pps1 物理来源 | 疑似串口 ldisc PPS（手册 p63 dmesg 有 PPS 事件佐证），需 sudo 定位绑定 tty | 票 07 |
+| GPRMC→CPU 串口归属 | 证据倾向 ttyTHS1（p46/60/64 + 默认输出截图）；p51 ttyTHS4 疑笔误/GPS 透传，上车复验 | 票 07 |
+| CPLD 当前授时模式/固件 | 固件 **Ve53 build 20220518**（get-info 实测，deb 包 1.3）；出厂默认输出 GPRMC@ttyTHS1（V 态截图）；与工具兼容性待问 FAE（问卷 A5） | 票 07/09 |
+| INS PPS/GPRMC 线束是否引出到域控侧 | 未知（v1 §4 记"PPS 没接线"） | 票 09 / 问卷 A1 |
+| Vanjee 雷达外部授时 | **PTP 唯一路径（官方手册实锤）**：760A/750E 引脚表均无 PPS/串口授时引脚（PPS+NMEA 分支关闭）；包内自带时钟源字段（760A 3=PTP/4=gPTP，750E 默认 0x03=PTP）可直接验证同步状态；时间戳=Unix epoch 秒+纳秒、语义为周期内第一个点产生时刻；台架清单见票 11（含多雷达默认 IP 冲突改址、750E 状态枚举 PTP 值实测） | 票 11 |
+| 相机 SDK CPLD 时间戳接口启用方式 | 触发配置语法/通道映射/video 映射已知（cpld-test）；仅剩 SDK 接口启用方式 + 固件兼容 + H1/B3 笔误确认 | 票 12 / 问卷 A4-A6 |
+
+### 7.7 票索引（`.scratch/timesync/issues/`）
+
+| 票 | 内容 | 依赖 |
+|---|---|---|
+| 07 | 主机钟授时软件栈（gpsd+chrony 单源+权限+串口定位） | 无 |
+| 08 | 授时门改造：等 chrony 锁定 | 07 |
+| 09 | INS 接线（J2/D1）与 CPLD 时源切换 | 07 |
+| 10 | INS 软件步进退为 fallback | 08 |
+| 11 | 雷达外部授时——PTP 主线 + PPS+NMEA 并行确认 | 无（问卷并行） |
+| 12 | 相机 CPLD 触发时间戳（等厂家答复） | 问卷 |
+
+问卷草稿：`.scratch/timesync/vendor-questionnaire-v2.md`（2026-11-05 修订版）。
+
+### 7.8 回滚
+
+- ① 期任一步出问题：恢复 chrony 公网 NTP 源配置（改前备份）；卸载/停 gpsd；
+  门判据回退由 `TIMESYNC_GATE=skip` 兜底。
+- INS 步进 fallback 本就是 v2 的回退路径：`INS_SYNC_HOST_CLOCK=1` +
+  `TIMESYNC_GATE=wait` 即回到 v1 行为（§3 参数表）。
+- ② 期切换后异常：官方脚本切回内置 GPS 或 CPU 授时源；拔 J2/D1 接线即
+  物理回滚。
+- 全程 §6.1 启动编排语义不变：INS 最先启动 → 门放行 → 其余组件。

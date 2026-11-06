@@ -27,6 +27,9 @@
       min_range: 0.01
       max_range: 30.0
       return_mode: Dual
+      # true: PointCloud2 戳取包内时间戳（传感器钟——PTP 同步后 clock_source
+      # 字段应读 3，WLR-750E V0.0.3 协议；切换前先过票 11 台架清单）。
+      # false: 主机收包时刻（现行默认）。词条见 GLOSSARY.md use_sensor_time
       use_sensor_time: false
       azimuth_min_deg: 0.0
       azimuth_max_deg: 360.0

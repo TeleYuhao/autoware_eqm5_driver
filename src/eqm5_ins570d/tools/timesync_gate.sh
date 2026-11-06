@@ -19,11 +19,21 @@
 # 监看的日志行（ins570d_node 每 5s 一行的链路统计与步进 WARN）:
 #   [INFO] ... link: 148.7 fps (...) gps_stamp_fallback=0 gps_host_offset=+8.3ms sync_steps=1
 #   [WARN] ... host clock stepped by +2.345 s to GPS time (sync_steps=1)
+#
+# -----------------------------------------------------------------------------
+# v2 chrony 判据（票 08，2026-11-05）：环境变量 TIMESYNC_GATE_SOURCE=chrony 时启用，
+# 默认 ins 保持 v1 行为不变。chrony 模式不看 ins.log（第一参数仅占位），改看
+# chronyc -n sources：GPSD 或 PPS 源带 *（state=synced）→ reason=chrony_locked 放行。
+# 判据要求源名匹配 GPSD|PPS（与 chrony.conf 的 refid 对应）——公网 NTP 源即使带 *
+# 也不会放行，防止 chrony 单源未部署/室内无 GNSS 时被公网 NTP 误判成授时完成。
+# chrony 模式下 machine 可判行: [TIMESYNC_GATE] PASS reason=chrony_locked|timeout|skip
 # =============================================================================
 set -u
 
+SOURCE="${TIMESYNC_GATE_SOURCE:-ins}"
+
 if [ $# -lt 1 ]; then
-    echo "用法: $0 <ins.log> [timeout_s=60] [threshold_ms=200] [--skip]" >&2
+    echo "用法: $0 <ins.log> [timeout_s=60] [threshold_ms=200] [--skip]   （TIMESYNC_GATE_SOURCE=chrony 启用 v2 判据）" >&2
     exit 1
 fi
 LOG="$1"
@@ -35,6 +45,25 @@ pass() { echo "[TIMESYNC_GATE] PASS reason=$1"; }
 
 if [ "$SKIP" = "--skip" ]; then
     pass skip
+    exit 0
+fi
+
+if [ "$SOURCE" = "chrony" ]; then
+    # 票 08 v2 判据：GPSD/PPS 任一 refclock 源 synced（state=*）且 leap 正常 → 授时链闭合
+    # 行形态：refclock 为 `#* GPSD`（mode=#），NTP server 为 `^* 名字`——判据取
+    # "首字符任意 + 第二字符 * + 源名限 GPSD|PPS"，公网 NTP（`^* cloudflare` 等）
+    # 即使 synced 也不放行（refid 与 chrony.conf 对应，票 07）
+    SECONDS=0
+    while [ "$SECONDS" -lt "$TIMEOUT_S" ]; do
+        if chronyc -n sources 2>/dev/null | grep -Eq '^.\* +(GPSD|PPS)' \
+           && chronyc tracking 2>/dev/null | grep -q 'Leap status.*Normal'; then
+            pass chrony_locked
+            exit 0
+        fi
+        sleep 1
+    done
+    echo "[TIMESYNC_GATE] WARN 授时门超时(${TIMEOUT_S}s)chrony 未锁定 GPSD/PPS 源（室内无GNSS/gpsd未跑/chrony单源未部署?），告警放行" >&2
+    pass timeout
     exit 0
 fi
 
