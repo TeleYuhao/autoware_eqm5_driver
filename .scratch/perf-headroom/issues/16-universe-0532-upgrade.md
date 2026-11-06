@@ -156,3 +156,28 @@ eqm5 落点 (fork autoware_launch, 活跃层):
 13 文件 XML 良构校验过; description autoware_launch 重编 1s 通过。
 **待验**: 全栈台架(裁剪栈+decompress+bag)发射, 确认 yolox 3 相机推理活着
 (出车前最后一道门)。
+
+## 2026-11-06 全栈台架验证通过 (v1-v8 + 交互诊断, 相机接线终判 ✓)
+
+**判定项全绿:**
+- 相机解压层: camera_01/02/04 image_rect_color ~10Hz ✓
+- 感知拼接点云: 8.44Hz ✓ (CPU 降采样路径)
+- **三路 ROI: rois0/1/2 ≈ 9-17Hz** ✓ (yolox 对 camera_01/02/04 推理产出,
+  相机接线打通的直接证据)
+- yolox: 3 节点 GPU 推理活(TRT 引擎加载, cross-device 告警为良性)
+- 融合聚类管线话题在图 (camera_lidar_fusion/*)
+
+**过程中修掉的四层 0.53 接口变化 (均已提交):**
+1. map_path 必填断链 + system 组件名回退 (c470a010)
+2. 模型清单 v4.1 新布局+版本校验+trt_precision (模型目录重组)
+3. CUDA 降采样布局约束炸容器 → 感知降采样回退 CPU 路径 (8a44af89,
+   布局适配另票)
+4. **fork autoware_perception_launch 包未重编致旧默认值在跑** (接线
+   "失效"假象; 重编 12.8s 后生效)——launch 改动必须连包一起重编,
+   symlink-install 只对已编包内文件生效
+
+**已知残留 (非阻塞):**
+- detection/objects 末级被 map TF 挡 (裁剪栈无定位层; 真车/加定位后自解)
+- 传感 concat ~11% 空云率 (185 条, 待查; L1 rig 上无此现象)
+- vanjee 驱动台架无硬件 abort (预期)
+- ros2 daemon 长会话后图缓存坏 (ros2 daemon stop 重置即可)
