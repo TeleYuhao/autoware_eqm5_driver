@@ -91,3 +91,21 @@
 
 **上游-worthy 修复三件**（已在 universe 树, 随 0.53 树提交）: 空云守卫、
 row_step 重算、CUDA 链 0.53 静态参数适配（launch 侧）
+
+## 2026-11-07 吞吐回归定位终局（验证器指定项完成）
+
+分阶段计时 + 四路速率 + 时戳实测（详见 upstream-issue-cuda-concat-throughput.md）：
+- **prep 非瓶颈**：单帧处理 0.8-3.2ms、GR3D max 28%——"947ms" 是 concat
+  同步周期的 max，不是 prep 算力
+- 速率呈**下游反压特征**（left/right 波动 5.5-8.9Hz 随消费速率）
+- 直接限速项：combine handler 逐源 `transformed_raw_points=null → 整帧跳过`
+  （null 率波动 + run-to-run 方差：一轮 0 null 仍 2.59Hz → matcher 内部另有
+  周期性 Reset 路径）
+- 输入时戳实测：录制值互差达秒级（rear +1169.7ms），CPU 版 matcher 照样
+  7.2Hz → **两版 matcher 对大偏差时戳容忍路径行为不一致**
+- 定性：**0.53 新 CUDA 同步组件上游级缺陷**（非配置/非我们数据问题），
+  证据包已成文 → upstream-issue-cuda-concat-throughput.md（含两个附带修复
+  建议：空云守卫 + row_step 重算，均已本地验证）
+
+**结论维持**：use_cuda_pipeline 默认 false 是当前唯一负责任的选择；
+上游修复后翻参数即切。④agnocast 接线可进一步绕开 DDS 路径的不确定性。
