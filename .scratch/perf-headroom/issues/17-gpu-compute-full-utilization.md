@@ -145,3 +145,13 @@ row_step 重算、CUDA 链 0.53 静态参数适配（launch 侧）
 传输 + 多字段透传/agnocast 缺支持）, 已逐一实证并有证据包。当前稳定态
 = CPU 预处理 + TRT GPU 推理（功能完整可出车）; GR3D 2× 提升的实验态证据
 在案, 上游任一缺口修复后翻参数即得。
+
+## 2026-11-07 上游提交包就绪（提交动作需用户 GitHub 账号）
+
+- 本机无 gh/token/匿名 POST 不可行（gh-proxy 仅代理 git/fetch）→ 提交包
+  upstream-issue-submission-ready.md（英文标题+正文可直接粘贴, 两补丁文件
+  已按 0.53.2 基线生成）+ 用户两分钟提交步骤 + 修复合入后的翻默认值复测流程
+- 上游 merge 后动作序列已在包内备案: ①concat 修复→use_cuda_pipeline 翻
+  true+L1 复测 ②传输修复→cuda_pointcloud_preprocessing 翻 true ③透传/
+  下游加固→use_cuda_ground_segmentation 翻 true; 每步宿主 tegrastats GR3D
+  + cgroup 计费回填本票
