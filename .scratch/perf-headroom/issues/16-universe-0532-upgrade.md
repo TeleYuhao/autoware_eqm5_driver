@@ -138,3 +138,21 @@ eqm5 自有包（sensor_kit/vehicle 上游目录全被 COLCON_IGNORE 遮蔽）�
   0.53 迁移; 出车批(DDS 变体, 全栈 0.53 形态首验)
 - 遗留: dual_v2.sh 需容器内执行(已踩坑记录); v1 bag 提前结束(157s)原因
   未查(链路无节点时 bag 正常播完不应提前, 待查证)
+
+## 2026-11-06 相机接线 0.53 迁移完成 (d9d7420d)
+
+侦察结论: 0.53 相机接线 = `input/cameraN/image+info` 8 槽 (object_recognition_camera*.launch.xml)
++ `number_of_cameras`; TLR 相机集硬编码在 fine launcher; **融合识别在 0.53 上游
+默认管线外** (lidar-only 主管线, 融合为独立入口)。
+
+eqm5 落点 (fork autoware_launch, 活跃层):
+1. 融合识别挂入主管线: component_perception 新增 use_camera_lidar_fusion
+   (默认 true) 组, include object_recognition_camera_lidar_radar + enable_2d_detection=true
+2. 相机 6→3 槽: camera0/1/2 → camera_01/02/04 + camera_info_fixed
+3. TLR fine: camera6/7 → camera_04/02 (detector+occlusion+fusion)
+4. TLR detector×4 info 行 → camera_info_fixed
+5. TLR 参数 base/extra 全局承载——fork per-camera yaml 确认冗余, 不迁移
+
+13 文件 XML 良构校验过; description autoware_launch 重编 1s 通过。
+**待验**: 全栈台架(裁剪栈+decompress+bag)发射, 确认 yolox 3 相机推理活着
+(出车前最后一道门)。
