@@ -34,3 +34,24 @@
 
 **2026-11-05 创建并上线。** 来源——用户目标"用 foxglove 把消息转发出来，
 支持另一台电脑看这边的内容"。
+
+## 2026-11-06 端到端握手验证 + 协议版本关键发现
+
+- 发现旧实例（11-05 夜启动）**监听但拒绝一切握手**（含正规
+  foxglove.websocket.v1 客户端）——已清理，重启新实例
+- 新实例 3.6.0（2026-09-29 构建，Foxglove SDK Rust 核心
+  libfoxglove.so）启动正常：`Server listening on port 8765` ✓
+- **子协议变更为 `foxglove.sdk.v1`**（旧文档/旧 Studio 的
+  `foxglove.websocket.v1` 会被 400 拒绝，strings 二进制确认常量）：
+  ```
+  ws://192.168.31.202:8765   subprotocol: foxglove.sdk.v1
+  ```
+  python websockets 客户端握手 OK ✓（容器内实测）
+- 防火墙确认：ufw/firewalld inactive、iptables 无规则——LAN 直达 ✓
+- **远端电脑要求：Foxglove Studio 需为支持 Foxglove SDK 协议的新版**；
+  连不上先升级 Studio，再查本票子协议说明
+- 生命周期：bridge 在 /opt/ros/humble（系统包），**不受 0.53 重建影响**；
+  车端常驻启动命令同上（nohup 方式已验证），后续可并入 start_all_sensors
+  编排（未做，避免与出车批混淆）
+- 使用纪律重申：客户端订阅=序列化负载，看完即关；重建期 CPU 满载，
+  **建议 0.53 回归通过后再开始日常使用**
