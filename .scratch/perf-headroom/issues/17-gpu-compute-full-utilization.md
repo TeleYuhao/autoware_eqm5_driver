@@ -240,3 +240,21 @@ heaphook 2.4.1 + ENABLE_AGNOCAST 构建）:
   (pointcloud_container.launch.py 原生支持 use_agnocast 开关)
 - 当前 install 为 agnocast 编译版; 生产默认走 DDS 6.92Hz, agnocast 切换
   = launch 传 use_agnocast:=true (一行)
+
+## 2026-11-07 终态: 生产全栈 agnocast 零拷贝 ✓ (用户确认切换)
+
+**接线**（ca308f1d + 95ff0f78 + ea917178/775d4bf4）:
+- 真正的容器发射点 = **eqm5 入口自身的容器 include** (component 文件的
+  launch_pointcloud_container 默认 false 从不发射——v21c 铁证)
+- 入口传 use_agnocast=1 + heaphook 2.4.1 路径 + fork/launcher 两侧
+  pointcloud_container.launch.py 补声明转发 (上层传值会被子 launch 的
+  环境变量回退吞掉——两处 overlay 教训)
+- 传感链包 ENABLE_AGNOCAST=1 构建 (vendor 法已固化)
+
+**v22 生产全栈实测**: agnocast_component_container_cie 运行 ✓, 版本匹配 ✓,
+11 节点 0 异常, concat 6.48Hz (全栈并发负载下, 单链实验 7.91Hz), null
+213 条 (全栈现象, 两种传输都有, 非传输特定), GR3D max 22%。
+**agnocast 构建即当前 install 形态** (DDS 构建已让位)。
+
+**零拷贝终态结论**: 已实现+已验证+已切生产。三档传输实测:
+DDS默认 ~2.6Hz(不可用) / DDS调优 6.92Hz / **agnocast 7.91Hz(单链)·6.48Hz(全栈)**
