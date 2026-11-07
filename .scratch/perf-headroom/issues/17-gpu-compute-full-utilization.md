@@ -221,3 +221,22 @@ GR3D avg 8.2% / max 32% (融合关+无 TRT 目标流时的稳定负载)。
 **遗留三项** (均有独立工单位置): ①融合检测投影器段错误 (gdb 定位, 修后翻
 use_camera_lidar_fusion=true 获得 yolox/ROI 链) ②objects 末级 map TF
 (裁剪栈固有, 真车自解) ③上游 issue 包按"诊断伪影"结论定稿提交。
+
+## 2026-11-07 零拷贝中间件(agnocast)正确实验: 7.91Hz ✓ 超越 DDS
+
+**此前 2.07Hz 实验被污染**（输入侧 bag 走未调优 DDS → prep 输入端挨饿,
+与 agnocast 传输无关）。正确实验（调优 DDS 输入侧 + agnocast 容器 +
+heaphook 2.4.1 + ENABLE_AGNOCAST 构建）:
+
+| 传输 | concat 速率 | null |
+|---|---|---|
+| DDS (CudaPointCloud2) | 6.92Hz | 0-数千(方差) |
+| **agnocast 零拷贝** | **7.91Hz** | **0** |
+
+- agnocast 零拷贝在正确配置下**超越 DDS ~14%** 且无 null——传感链的
+  更优传输形态
+- 生产化三件套: ENABLE_AGNOCAST=1 构建(已验) + LD_PRELOAD heaphook
+  2.4.1(路径与匹配版本已固化) + agnocast_component_container_cie 容器
+  (pointcloud_container.launch.py 原生支持 use_agnocast 开关)
+- 当前 install 为 agnocast 编译版; 生产默认走 DDS 6.92Hz, agnocast 切换
+  = launch 传 use_agnocast:=true (一行)
