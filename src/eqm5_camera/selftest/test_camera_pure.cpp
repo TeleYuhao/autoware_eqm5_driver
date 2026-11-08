@@ -1,0 +1,210 @@
+/*
+ * eqm5_camera 纯逻辑自检（无 ROS、无第三方依赖，g++ 可独立编译——对齐
+ * eqm5_ins570d selftest 惯例）。退出码 0 = 全部通过。
+ *
+ * 用法: test_camera_pure <hb_j5dev.json 路径>
+ */
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <vector>
+
+#include "eqm5_camera/camera_intrinsics.h"
+#include "eqm5_camera/camera_naming.h"
+#include "eqm5_camera/stamp_offset.h"
+#include "frame_gate.hpp"
+
+static int g_total = 0;
+static int g_failed = 0;
+
+#define CHECK(cond)                                                        \
+  do {                                                                     \
+    ++g_total;                                                             \
+    if (!(cond)) {                                                         \
+      ++g_failed;                                                          \
+      std::printf("[FAIL] %s:%d  %s\n", __FILE__, __LINE__, #cond);        \
+    }                                                                      \
+  } while (0)
+
+#define CHECK_EQ_STR(actual, expect)                                       \
+  do {                                                                     \
+    ++g_total;                                                             \
+    if ((actual) != (expect)) {                                            \
+      ++g_failed;                                                          \
+      std::printf("[FAIL] %s:%d  实际=\"%s\" 期望=\"%s\"\n", __FILE__,      \
+                  __LINE__, (actual).c_str(), std::string(expect).c_str());\
+    }                                                                      \
+  } while (0)
+
+using eqm5_camera::expand_mask;
+using eqm5_camera::filter_known_ports;
+using eqm5_camera::camera_index;
+
+static bool eq_vec(const std::vector<int> & a, const std::vector<int> & b)
+{
+  return a == b;
+}
+
+static void test_expand_mask()
+{
+  CHECK(eq_vec(expand_mask(223), {0, 1, 2, 3, 4, 6, 7}));  // 本车 7 路
+  CHECK(eq_vec(expand_mask(15), {0, 1, 2, 3}));            // 0b1111
+  CHECK(eq_vec(expand_mask(1), {0}));
+  CHECK(eq_vec(expand_mask(0), {0, 1, 2, 3}));             // <=0 回退默认 0..3（旧版语义）
+  CHECK(eq_vec(expand_mask(-5), {0, 1, 2, 3}));
+  CHECK(eq_vec(expand_mask(256), {8}));                    // 越界端口交给过滤层处理
+}
+
+static void test_filter_and_rank()
+{
+  const std::vector<int> port_ids = {0, 1, 2, 3, 4, 6, 7};  // 5 号槽空
+  CHECK(eq_vec(filter_known_ports(expand_mask(223), port_ids), {0, 1, 2, 3, 4, 6, 7}));
+  CHECK(eq_vec(filter_known_ports(expand_mask(255), port_ids), {0, 1, 2, 3, 4, 6, 7}));  // 5 被滤掉
+  CHECK(eq_vec(filter_known_ports({5}, port_ids), {}));    // 空槽单独出现 → 空
+  CHECK(eq_vec(filter_known_ports({0, 5, 7}, port_ids), {0, 7}));
+
+  // camIdx = 占用端口升序排名（0 起）：不连续端口时 != pipeid
+  CHECK(camera_index(port_ids, 0) == 0);
+  CHECK(camera_index(port_ids, 4) == 4);
+  CHECK(camera_index(port_ids, 6) == 5);   // 6 号端口排第 6（5 号槽空挡）
+  CHECK(camera_index(port_ids, 7) == 6);
+  CHECK(camera_index(port_ids, 5) == -1);  // 不在配置
+  CHECK(camera_index({}, 0) == -1);
+}
+
+static void test_topics()
+{
+  CHECK_EQ_STR(eqm5_camera::compressed_topic(0), "sensing/camera/camera_01/image/compressed");
+  CHECK_EQ_STR(eqm5_camera::compressed_topic(6), "sensing/camera/camera_07/image/compressed");
+  CHECK_EQ_STR(eqm5_camera::raw_topic(0), "sensing/camera/camera_01/image_raw");
+  CHECK_EQ_STR(eqm5_camera::raw_topic(5), "sensing/camera/camera_06/image_raw");
+  CHECK_EQ_STR(eqm5_camera::frame_id(0), "camera_01_optical_link");
+  CHECK_EQ_STR(eqm5_camera::frame_id(6), "camera_07_optical_link");
+
+  // camera_info 话题派生：压缩链剥 2 段、raw 链剥 1 段；畸形输入返回空串
+  CHECK_EQ_STR(eqm5_camera::derived_camera_info_topic(
+      "sensing/camera/camera_01/image/compressed", 2),
+    "sensing/camera/camera_01/camera_info");
+  CHECK_EQ_STR(eqm5_camera::derived_camera_info_topic(
+      "sensing/camera/camera_06/image_raw", 1),
+    "sensing/camera/camera_06/camera_info");
+  CHECK_EQ_STR(eqm5_camera::derived_camera_info_topic("nosegments", 2), "");
+  CHECK_EQ_STR(eqm5_camera::derived_camera_info_topic("/image/compressed", 2), "");  // <base> 为空
+}
+
+static void test_scan_port_ids(const std::string & json_path)
+{
+  {
+    std::ifstream file(json_path);
+    CHECK(file.good());
+    if (!file.good()) {
+      return;
+    }
+    std::stringstream ss;
+    ss << file.rdbuf();
+    const auto ids = eqm5_camera::scan_port_ids(ss.str());
+    CHECK(eq_vec(ids, {0, 1, 2, 3, 4, 6, 7}));  // 真实车端配置：5 号槽空
+  }
+
+  // 合成边界：port_10、port_2x（非法键名）、重复键
+  const auto ids2 = eqm5_camera::scan_port_ids(
+    R"({"port_2": {}, "port_10": {}, "port_2x": {}, "port_0": {}})");
+  CHECK(eq_vec(ids2, {0, 2, 10}));
+  CHECK(eq_vec(eqm5_camera::scan_port_ids("{}"), {}));
+  CHECK(eq_vec(eqm5_camera::scan_port_ids("not json"), {}));
+}
+
+static void test_frame_gate()
+{
+  // 15s @ 15fps 采集、cap=10：首帧放行 + Bresenham 精确 10fps → 150 帧
+  FrameGate gate(10);
+  int allowed = 0;
+  const long long step_ns = 1000000000LL / 15;  // 66,666,666
+  for (int i = 0; i < 225; ++i) {
+    struct timespec ts {(time_t)(i * step_ns / 1000000000LL),
+      (long)(i * step_ns % 1000000000LL)};
+    if (gate.allow(ts)) {
+      ++allowed;
+    }
+  }
+  CHECK(allowed == 150);
+
+  // cap<=0 不限流
+  FrameGate uncapped(0);
+  int allowed2 = 0;
+  for (int i = 0; i < 225; ++i) {
+    struct timespec ts {i, 0};
+    if (uncapped.allow(ts)) {
+      ++allowed2;
+    }
+  }
+  CHECK(allowed2 == 225);
+
+  // 时间戳倒退/抖动被钳位消化，不崩溃不补发
+  FrameGate jitter(10);
+  struct timespec t0 {100, 0};
+  CHECK(jitter.allow(t0));                 // 首帧放行
+  struct timespec t_back {99, 0};          // 倒退 1s → dt 钳到 1ms
+  (void)jitter.allow(t_back);
+  struct timespec t_big {3600, 0};         // 断流 1h → dt 钳到 1s，不补发
+  CHECK(jitter.allow(t_big));
+}
+
+static void test_stamp_offset()
+{
+  // 正偏移进位
+  struct timespec t {100, 500000000L};
+  t = eqm5_camera::apply_stamp_offset(t, 600000000LL);
+  CHECK(t.tv_sec == 101 && t.tv_nsec == 100000000L);
+  // 负偏移借位
+  struct timespec t2 {100, 500000000L};
+  t2 = eqm5_camera::apply_stamp_offset(t2, -600000000LL);
+  CHECK(t2.tv_sec == 99 && t2.tv_nsec == 900000000L);
+  // 0 补偿原样返回
+  struct timespec t3 {7, 8};
+  struct timespec t3_in = t3;
+  t3 = eqm5_camera::apply_stamp_offset(t3, 0);
+  CHECK(t3.tv_sec == t3_in.tv_sec && t3.tv_nsec == t3_in.tv_nsec);
+
+  // 取值优先级：参数非 0 优先；参数 0 回退环境变量；都没有 = 0
+  unsetenv("CAMERA_STAMP_OFFSET_NS");
+  CHECK(eqm5_camera::resolve_stamp_offset_ns(0) == 0);
+  setenv("CAMERA_STAMP_OFFSET_NS", "-35500000", 1);
+  CHECK(eqm5_camera::resolve_stamp_offset_ns(0) == -35500000LL);  // 旧方式（环境变量）
+  CHECK(eqm5_camera::resolve_stamp_offset_ns(123) == 123);        // 参数优先
+  unsetenv("CAMERA_STAMP_OFFSET_NS");
+  CHECK(eqm5_camera::resolve_stamp_offset_ns(0) == 0);
+}
+
+static void test_intrinsics()
+{
+  CHECK(sizeof(g_CamIntrinsics) / sizeof(g_CamIntrinsics[0]) == 7);
+  for (int i = 0; i < 7; ++i) {
+    const SCameraIntrinsics & in = g_CamIntrinsics[i];
+    CHECK(in.K[0] > 0.0 && in.K[4] > 0.0);   // fx/fy
+    CHECK(in.K[8] == 1.0);
+    // D 长度口径：8 → rational_polynomial，4 → equidistant（yaml 的 plumb_bob 已过期）
+    CHECK((in.nD == 8 && std::string(in.distortion_model) == "rational_polynomial") ||
+      (in.nD == 4 && std::string(in.distortion_model) == "equidistant"));
+  }
+}
+
+int main(int argc, char ** argv)
+{
+  if (argc < 2) {
+    std::printf("用法: %s <hb_j5dev.json>\n", argv[0]);
+    return 2;
+  }
+
+  test_expand_mask();
+  test_filter_and_rank();
+  test_topics();
+  test_scan_port_ids(argv[1]);
+  test_frame_gate();
+  test_stamp_offset();
+  test_intrinsics();
+
+  std::printf("eqm5_camera selftest: %d/%d 项通过\n", g_total - g_failed, g_total);
+  return g_failed == 0 ? 0 : 1;
+}

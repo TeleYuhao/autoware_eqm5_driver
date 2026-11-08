@@ -1,0 +1,105 @@
+# eqm5_camera — EQM5 7 路 GMSL 相机 ROS 2 驱动
+
+红旗 EQM5 的 7 路 GMSL 相机（TZTEK SDK）标准 ROS 2 功能包，自
+`camera_drive/demo` 的 `ros2_demo` 重构而来（迁移背景与决策见
+`docs/adr/0001-*.md` 与 `camera_drive/camera_drive_ros2_修改说明.md`）。
+
+- **单节点** `tztek_camera_node`：7 对 `image + camera_info` publisher，
+  采集/发布线程模型与旧版一致（重转换与 DDS 发布不在采集回调线程——
+  tegra VI 停帧教训，见 `src/mgr_camera_raw.h` 头注释）
+- 话题按 Autoware 规范：`/sensing/camera/camera_0N/image/compressed`（jpeg，缺省）、
+  `/sensing/camera/camera_0N/image_raw`（raw rgb8 直喂）、`.../camera_info`
+- frame_id `camera_0N_optical_link`；内参硬编码于
+  `include/eqm5_camera/camera_intrinsics.h`（**pipeid↔camera_0N 物理映射未实证**，
+  上车须逐路遮挡验证）
+- SDK（`.so` + 头文件）vendored 于 `sdk/`（仅 aarch64 车机可用；x64 开发机
+  CMake 自动跳过构建，纯逻辑自检走 `selftest.sh`）
+
+## 快速上手
+
+```bash
+# 1. 一次性系统准备（设备权限 udev + tz_gpio 授权 + i2c-mux 模块；重启后持续生效）
+sudo bash src/eqm5_camera/scripts/setup_env.sh
+
+# 2. 编译（车机 aarch64）
+colcon build --symlink-install && source install/setup.bash
+
+# 3. 启动（缺省 = 旧命令 ./tztek_camera.sh ros2 223 10 的等价行为）
+ros2 launch eqm5_camera camera.launch.py
+ros2 launch eqm5_camera camera.launch.py format:=raw      # raw rgb8 直喂
+```
+
+旧命令对照：
+
+| 旧（已废弃/薄壳） | 新 |
+|---|---|
+| `./start_all_sensors.sh` | `ros2 launch eqm5_bringup eqm5_all.launch.py` |
+| `./tztek_camera.sh ros2 223 10` | `ros2 launch eqm5_camera camera.launch.py`（薄壳仍可用） |
+| `./tztek_camera.sh ros2 223 10 raw` | `ros2 launch eqm5_camera camera.launch.py format:=raw` |
+| `export CAMERA_STAMP_OFFSET_NS=...` | 参数 `stamp_offset_ns`（环境变量仍兼容读取） |
+
+## 参数
+
+| 参数 | 缺省 | 说明 |
+|---|---|---|
+| `mask` | `223` | 相机掩码（2^pipeid 之和；223=端口 {0,1,2,3,4,6,7}）；`<=0` 回退 0..3（旧版语义） |
+| `fps_cap` | `10` | 发布帧率上限 fps（`<=0` 不限流）；只丢发布帧，采集帧率（`trig_fps=15`）不变 |
+| `format` | `jpeg` | `jpeg`（硬件编码压缩，录包）/ `raw`（rgb8 直喂感知，带宽≈6MB/帧） |
+| `config_path` | 包内 `config/hb_j5dev.json` | SDK 端口表；不再依赖 CWD |
+| `stamp_offset_ns` | `0` | 时间戳常数补偿；`0` 时回退环境变量 `CAMERA_STAMP_OFFSET_NS`（标定工具 `camera_drive/tools/calib_camera_latency.py`） |
+| `qos_reliable` | `true` | 发布 QoS；`false`=best_effort（SensorDataQoS 口径） |
+| `qos_depth` | `2` | 发布 QoS 队列深度 |
+
+## 库解析与系统边界
+
+- SDK 库**不拷 `/usr/lib`**：launch 按 `/proc/version`（jp5/jp6）把包内
+  `sdk/lib`、`sdk/lib/sensorlib`、`sdk/lib/codec_so/<jp*>` 注入节点
+  `LD_LIBRARY_PATH`，CMake 另在可执行文件里埋了安装树 RPATH 兜底。
+- `scripts/setup_env.sh` 只管设备权限（udev 规则 + systemd oneshot）；
+  旧 `camera_drive` demo（camera_demo/rtsp 等）仍走 `tztek_camera.sh`
+  自带的 `/usr/lib` 拷贝逻辑，互不影响。
+- 节点启动有设备权限预检：`/dev/video*` 不可写会打印 setup_env.sh 指引。
+
+## 授时门（可选前置）
+
+单独启动相机时可让它等 INS 授时门放行（超时告警放行，不阻塞出车）：
+
+```bash
+ros2 launch eqm5_camera camera.launch.py wait_gate:=true gate_log:=/tmp/eqm5_ins.log
+# gate_timeout_s:=0 立即放行（等效旧 TIMESYNC_GATE=skip）
+```
+
+`gate_log` 须是 INS 输出 tee 出来的日志——一键启动
+`eqm5_bringup eqm5_all.launch.py` 已内置该编排（INS 先启 → tee → 门 → 全组件），
+单独用相机时无需关心。
+
+## raw 直喂注意事项（修改⑤口径）
+
+- CycloneDDS **必须开 SharedMemory**（7 路 raw 10fps ≈ 430MB/s 回环）；
+- Autoware 侧切换清单（解压链退场、`image_raw0..2` 重映射、
+  `point_project_to_unrectified_image: true`）见
+  `camera_drive/camera_drive_ros2_修改说明.md` §修改⑤；
+- **切换期解压链与 raw 不能同跑**（`image_raw` 话题会双发冲突）。
+
+## 测试与守卫
+
+```bash
+bash src/eqm5_camera/selftest.sh    # 四段守卫：纯逻辑（掩码/端口排名/话题派生/
+                                    # FrameGate/stamp offset/内参口径）+ libyuv 字节序
+                                    # （aarch64）+ 节点源码语法（ROS 头）+ 集成接线
+                                    # （薄壳映射/授时门/launch 结构），x64 可跑，退出码即结果
+```
+
+aarch64 上 selftest 额外链接 vendored libyuv 跑 **I420ToRAW 字节序守卫**
+（红/蓝纯色探测帧防红蓝互换）；libyuv 无 YUY2→RGB24 直达函数，raw 链保持
+YUY2→I420→rgb8 两步（与旧版逐位一致）。
+
+## 已知事项 / 遗留
+
+1. **pipeid↔camera_0N 物理映射未实证**（内参表行序），上车遮挡验证清单见下。
+2. JPEG 链时间戳借 FIFO 队列传递（旧版借"文件名字符串+sscanf"传同一值，
+   等价改造无磁盘 IO）；SDK `JPEGENC_MODE_MEMORY` 内存回调改造记后续票。
+3. `camera_drive/demo/ros2_demo` 二进制保留未删（等上车确认后清理）。
+4. 上车验收清单：遮挡逐路验证 camera_0N 映射与内参行序；raw 模式 ≥60s 长稳
+   重点观察第 8~10s 是否停帧（`ros2 topic hz`）；重启后免 sudo 直起（udev 生效）；
+   `ros2 topic hz /sensing/camera/camera_01/image/compressed` ≈ fps_cap。

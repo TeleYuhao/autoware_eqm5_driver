@@ -1,0 +1,95 @@
+cmake_minimum_required(VERSION 3.10)
+project(eqm5_camera)
+
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
+
+find_package(ament_cmake REQUIRED)
+
+# ---------------------------------------------------------------------------
+# 平台门控：TZTEK SDK 预编译库与 tegra NvBuf API 仅 aarch64 车机可用。
+# x64 开发机跳过节点构建（纯逻辑自检走 selftest.sh，不依赖 CMake），
+# 保证整仓 colcon build 在开发机畅通。
+# ---------------------------------------------------------------------------
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
+  message(WARNING "eqm5_camera: 非 aarch64 平台 (${CMAKE_SYSTEM_PROCESSOR})，跳过节点构建；"
+                  "纯逻辑自检请运行 bash selftest.sh")
+  install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+  ament_package()
+  return()
+endif()
+
+find_package(rclcpp REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(ament_index_cpp REQUIRED)
+
+# ---------------------------------------------------------------------------
+# TZTEK SDK（vendored，见 sdk/）：构建期与运行期都在车机上，按 /proc/version
+# 选编解码库版本（jp5/jp6），与旧 Makefile 口径一致。
+# ---------------------------------------------------------------------------
+set(SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
+file(READ /proc/version SDK_PROC_VERSION)
+if(SDK_PROC_VERSION MATCHES "jp5")
+  set(CODEC_DIR jp5)
+elseif(SDK_PROC_VERSION MATCHES "jp6")
+  set(CODEC_DIR jp6)
+else()
+  set(CODEC_DIR "")
+  message(WARNING "eqm5_camera: /proc/version 未识别 jp5/jp6，编解码库回退 sdk/lib 顶层")
+endif()
+
+if(CODEC_DIR)
+  set(JPEGENC_LIB "${SDK_DIR}/lib/codec_so/${CODEC_DIR}/libjpegenc.so")
+else()
+  set(JPEGENC_LIB "${SDK_DIR}/lib/libjpegenc.so")
+endif()
+
+add_executable(tztek_camera_node
+  src/tztek_camera_node.cpp
+  src/camera_publish.cpp
+  src/mgr_camear.cpp
+  src/mgr_camear_jpegenc.cpp
+  src/mgr_camear_raw.cpp
+  src/v4l2cam.cpp
+  src/NvBufSurface.cpp
+)
+
+target_include_directories(tztek_camera_node PRIVATE
+  include
+  src
+  "${SDK_DIR}/inc"
+  "${SDK_DIR}/inc/libyuv"
+)
+target_compile_definitions(tztek_camera_node PRIVATE TZTEK_V4L2_DMA)
+target_compile_options(tztek_camera_node PRIVATE -Wall -Wextra)
+
+target_link_libraries(tztek_camera_node
+  "${SDK_DIR}/lib/libgeaccam.so"
+  "${SDK_DIR}/lib/libyuv.so"
+  "${JPEGENC_LIB}"
+  -lpthread -ldl -lrt -lm
+  -L/usr/lib/aarch64-linux-gnu/tegra -lnvbufsurface -lnvbufsurftransform
+)
+ament_target_dependencies(tztek_camera_node rclcpp sensor_msgs ament_index_cpp)
+
+# 运行期库解析：安装树内相对路径（lib/eqm5_camera → share/eqm5_camera/sdk），
+# dlopen（sensorlib/codec）同时由 launch 注入 LD_LIBRARY_PATH 兜底，二者都不碰 /usr/lib
+set(SDK_INSTALL_RPATH
+  "$ORIGIN"
+  "$ORIGIN/../../share/${PROJECT_NAME}/sdk/lib"
+  "$ORIGIN/../../share/${PROJECT_NAME}/sdk/lib/sensorlib")
+if(CODEC_DIR)
+  list(APPEND SDK_INSTALL_RPATH "$ORIGIN/../../share/${PROJECT_NAME}/sdk/lib/codec_so/${CODEC_DIR}")
+endif()
+set_target_properties(tztek_camera_node PROPERTIES
+  INSTALL_RPATH "${SDK_INSTALL_RPATH}"
+  BUILD_RPATH "${SDK_DIR}/lib;${SDK_DIR}/lib/sensorlib"
+)
+
+install(TARGETS tztek_camera_node DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY sdk/lib DESTINATION share/${PROJECT_NAME}/sdk)
+install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY include/ DESTINATION include)
+
+ament_package()
