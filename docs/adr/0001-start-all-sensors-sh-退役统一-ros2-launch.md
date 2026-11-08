@@ -7,8 +7,10 @@
 授时门时序）。2026-11 决定整体退役 bash 编排：
 
 - 相机 ROS 2 发布重构为标准功能包 `src/eqm5_camera`（源码迁移，非包装二进制）；
-- 一键启动改为 `src/eqm5_bringup` 的 `eqm5_all.launch.py`：INS 先启
+- 一键启动编排落宿于既有 `src/eqm5_sensors_bringup`（2026-11-08 整合定版：为避免
+  双入口，原方案新建 `eqm5_bringup` 包已退役并入）——`eqm5_all.launch.py`：INS 先启
   （`sync_host_clock:=true`）→ 授时门放行 → camera/lidar/radar/can 依次 include；
+  同包 `sensors_all.launch.xml` 保留为采集/录包场景（除相机/CAN，与 Autoware 栈互斥）；
 - `start_all_sensors.sh` git rm；`tztek_camera.sh` 的 `ros2` 分支降级为薄壳
   （参数原样映射 launch 参数），其余 SDK 功能分支不动；
 - 授时门语义从"start_all 内固定步骤"变为两处：bringup 内置步骤 +
@@ -35,3 +37,6 @@
   旧脚本每次启动的 sudo chmod/chown。
 - **启动顺序纪律由 launch 结构保证**：bringup 中组件 include 挂在门进程
   退出事件上，绕过门单独起组件时需自行保证 INS 先行（或对相机用 `wait_gate`）。
+- **tegrastats 资源留档随脚本退役丢失**（远端 44d700e 曾给旧脚本加 1Hz
+  tegrastats 伪组件写 `sensor_logs/`）：如需恢复，做成独立 systemd 单元或
+  launch ExecuteProcess，不回填 bash 编排。

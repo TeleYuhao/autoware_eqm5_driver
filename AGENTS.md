@@ -17,7 +17,7 @@ NVIDIA Jetson（aarch64，JetPack 6 / R36）。所有数据按 Autoware 规范�
 | `src/common_msgs_humble/` | 自定义消息（Controllon/Controllat/Actuator 等） | 消息包，新增 msg 放这里 |
 | `camera_drive/` | 7 路 GMSL 相机（TZTEK 厂家 SDK）**原料目录**：SDK 预编译库、demo、标定工具、修改说明 | **非 ROS/colcon 包**；ROS2 发布已迁出，`tztek_camera.sh` 仅剩 SDK 旧功能 + `ros2` 分支薄壳 |
 | `src/eqm5_camera/` | 7 路 GMSL 相机 ROS 2 驱动：单节点发布 `/sensing/camera/camera_0N`（compressed/raw + camera_info），SDK vendored 于包内 | colcon 包；仅 aarch64 可编（x64 CMake 门控跳过）；selftest.sh 守卫 |
-| `src/eqm5_bringup/` | 全传感器一键启动编排：INS 先启 → 授时门 → camera/lidar/radar/can（`start_all_sensors.sh` 的替代，见 ADR-0001） | colcon 包（纯 launch） |
+| `src/eqm5_sensors_bringup/` | 双 launch 编排：`eqm5_all` 完整外场编排（INS 先启 → 授时门 → camera/lidar/radar/can，`start_all_sensors.sh` 替代，ADR-0001）+ `sensors_all` 采集/录包场景（除相机/CAN，与 Autoware 栈互斥） | colcon 包（纯 launch） |
 | `src/nebula_core/`、`src/diagnostic_updater/`、`src/autoware_cmake/` | nebula 框架核心 / 诊断库 / 构建基建 | 上游依赖，一般不改动 |
 
 ## 编译与测试
@@ -46,7 +46,7 @@ source install/setup.bash
 - `eqm5_camera` 仅 aarch64 车机可编（TZTEK SDK vendored 于包内，CMake 按
   `/proc/version` 选 codec）；x64 开发机 CMake 自动跳过节点构建，守卫走
   `bash src/eqm5_camera/selftest.sh`（纯逻辑 g++ 自检）；一键启动
-  `ros2 launch eqm5_bringup eqm5_all.launch.py`（ADR-0001）
+  `ros2 launch eqm5_sensors_bringup eqm5_all.launch.py`（ADR-0001）
 - 只有 nebula_vanjee 接了 colcon test（ament gtest），其余包以上述 selftest 脚本为测试手段
 - **colcon 构建验证取真实退出码**：`colcon build | tail` 管道会吃掉退出码
   （2026-11-05 实训：宿主机首编假成功），验证须看 `echo
@@ -117,8 +117,8 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
 - 相机话题名已随 `eqm5_camera` 定型：`/sensing/camera/camera_0N/image/compressed`、
   `.../image_raw`、`.../camera_info`（口径见根 `GLOSSARY.md` 与包 README）；
   legacy 差异记录在 `camera_drive_ros2_修改说明.md`
-- **camera_0N 物理映射未实证**：eqm5_camera 内参表行序按"配置端口升序排名 =
-  标定相机序号"假设编排，上车须逐路遮挡验证（包 README 验收清单）
+- **camera_0N 物理安装对应未终验**：编号口径已由上车清单票③定版（端口序，
+  权威 = hb_j5dev.json port 表）；物理安装对应以出图实景终验收口（包 README 验收清单）
 - `tztek_camera.sh` 的 demo/rtsp/diag 等旧分支仍用 sudo（拷解码库到 `/usr/lib`、
   设备节点授权）；`ros2` 分支已降级薄壳转发 `ros2 launch eqm5_camera`，设备权限由
   `src/eqm5_camera/scripts/setup_env.sh` 一次性安装（udev + systemd），不再每次 sudo
@@ -126,7 +126,7 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   `camera_drive/camera_drive_ros2_修改说明.md`；`demo/ros2_demo` 二进制已废弃
   （逻辑在 src/eqm5_camera），保留待上车确认后删除
 - **授时编排**（时基权威见 `docs/ins570d-授时与时基统一方案.md` §6；ADR-0001）：
-  `ros2 launch eqm5_bringup eqm5_all.launch.py` 内置编排——INS 先启（输出 tee 到
+  `ros2 launch eqm5_sensors_bringup eqm5_all.launch.py` 内置编排——INS 先启（输出 tee 到
   `/tmp/eqm5_ins.log` 供门监看）→ 授时门放行 → camera/lidar/radar/can；回滚旧行为
   `ins_sync_host_clock:=false gate_timeout_s:=0`。单测在
   `src/eqm5_ins570d/tools/test_*.sh`，改门逻辑必跑

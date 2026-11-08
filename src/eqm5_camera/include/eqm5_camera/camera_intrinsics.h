@@ -6,8 +6,9 @@
  *
  * ⚠ distortion_model 按 D 的长度判定（8→rational_polynomial，4→equidistant），
  *   不用 yaml 里的 distortion_model 字段（该字段全部写的是 plumb_bob，已过期）。
- * ⚠ 行序 = pipeid，pipeid N 对应 camera_0(N+1)。该映射尚未实证，
- *   上车后须逐路遮挡验证，必要时调整行序。
+ * ⚠ 行序 = camIdx（端口序排名，见根 GLOSSARY camera_0N）。编号口径已由
+ *   上车清单票③定版（权威 = hb_j5dev.json port 表，端口序 camera_01=port_0…）；
+ *   物理安装对应仍须出图实景终验（保留在上车清单），不符时调整行序。
  */
 struct SCameraIntrinsics
 {

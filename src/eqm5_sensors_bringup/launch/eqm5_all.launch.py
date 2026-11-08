@@ -9,7 +9,16 @@ EQM5 全传感器一键启动（start_all_sensors.sh 的 ros2 launch 替代，�
   3. 门放行后启动 camera / lidar / radar / can，其余传感器不跨越时钟步进。
 
 回滚旧启动行为（不等门、不下发步进）：
-  ros2 launch eqm5_bringup eqm5_all.launch.py ins_sync_host_clock:=false gate_timeout_s:=0
+  ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_sync_host_clock:=false gate_timeout_s:=0
+
+与同包 sensors_all.launch.xml 的分工（防双入口漂移）：
+  - 本文件 = 完整外场编排（start_all_sensors.sh 等价）：含相机 + 底盘 CAN；
+  - sensors_all.launch.xml = 传感采集/录包场景：不含相机/CAN/授时门，且
+    与 Autoware 栈互斥（栈内 launch_sensing_driver 已自带 LiDAR 驱动，勿双开）。
+
+CAN 安全提示（承接旧脚本口径）：can_board_driver 自身 rx_only 默认 false，
+节点启动即"愿意自动"，实车必须有安全员在位（见 AGENTS.md ⚠️安全节）；
+M3 授权流程请走 vehicle_interface.launch.xml，勿只靠本编排。
 
 前置条件：
   - 已 source /opt/ros/humble/setup.bash 与工作空间 install/setup.bash；

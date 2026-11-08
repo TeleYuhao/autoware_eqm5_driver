@@ -3,7 +3,7 @@
 <package format="3">
   <name>eqm5_sensors_bringup</name>
   <version>1.0.0</version>
-  <description>EQM5 全传感器一键挂起(除相机): 4x Vanjee LiDAR + 2x ARS408 + INS570D 组合 launch</description>
+  <description>EQM5 bringup 编排：sensors_all(采集场景,除相机/CAN) + eqm5_all(完整外场编排,INS 先启→授时门→camera/lidar/radar/can，start_all_sensors.sh 替代)</description>
   <maintainer email="yuhao@wut.edu.cn">yuhao</maintainer>
   <license>Apache-2.0</license>
 
@@ -12,6 +12,8 @@
   <exec_depend>nebula_vanjee</exec_depend>
   <exec_depend>pe_ars408_ros</exec_depend>
   <exec_depend>eqm5_ins570d</exec_depend>
+  <exec_depend>eqm5_camera</exec_depend>
+  <exec_depend>can_board_driver</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

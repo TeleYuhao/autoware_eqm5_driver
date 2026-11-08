@@ -205,7 +205,7 @@ for k in ('mask', 'fps_cap', 'format', 'stamp_offset_ns', 'qos_reliable', 'qos_d
     check(f"'{k}'" in cam_src, f'launch 应下发节点参数 {k}')
 
 # ---- bringup eqm5_all.launch.py ----
-br = load(os.path.join(ws, 'src', 'eqm5_bringup', 'launch', 'eqm5_all.launch.py'), 'bringup_launch')
+br = load(os.path.join(ws, 'src', 'eqm5_sensors_bringup', 'launch', 'eqm5_all.launch.py'), 'bringup_launch')
 ld2 = br.generate_launch_description()
 procs2 = procs_of(ld2)
 handlers2 = [e for e in ld2.entities if isinstance(e, RegisterEventHandler)]
@@ -263,7 +263,7 @@ check "vendored sensorlib" "[ -n \"$(ls "$DIR"/sdk/lib/sensorlib/lib*.so* 2>/dev
 check "vendored codec(jp6)" "[ -e \"$DIR/sdk/lib/codec_so/jp6/libjpegenc.so\" ]"
 check "配置 fixture" "[ -e \"$DIR/config/hb_j5dev.json\" ]"
 check "setup_env.sh 可执行" "[ -x \"$DIR/scripts/setup_env.sh\" ]"
-check "bringup launch 在位" "[ -f \"$WS/src/eqm5_bringup/launch/eqm5_all.launch.py\" ]"
+check "bringup launch 在位" "[ -f \"$WS/src/eqm5_sensors_bringup/launch/eqm5_all.launch.py\" ]"
 
 echo "== 集成接线自检: $PASS 通过, $FAIL 失败 =="
 exit $((FAIL > 0))

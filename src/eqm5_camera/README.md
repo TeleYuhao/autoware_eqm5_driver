@@ -10,8 +10,8 @@
 - 话题按 Autoware 规范：`/sensing/camera/camera_0N/image/compressed`（jpeg，缺省）、
   `/sensing/camera/camera_0N/image_raw`（raw rgb8 直喂）、`.../camera_info`
 - frame_id `camera_0N_optical_link`；内参硬编码于
-  `include/eqm5_camera/camera_intrinsics.h`（**pipeid↔camera_0N 物理映射未实证**，
-  上车须逐路遮挡验证）
+  `include/eqm5_camera/camera_intrinsics.h`（编号口径已由票③定版为端口序；
+  物理安装对应仍须出图实景终验）
 - SDK（`.so` + 头文件）vendored 于 `sdk/`（仅 aarch64 车机可用；x64 开发机
   CMake 自动跳过构建，纯逻辑自检走 `selftest.sh`）
 
@@ -33,7 +33,7 @@ ros2 launch eqm5_camera camera.launch.py format:=raw      # raw rgb8 直喂
 
 | 旧（已废弃/薄壳） | 新 |
 |---|---|
-| `./start_all_sensors.sh` | `ros2 launch eqm5_bringup eqm5_all.launch.py` |
+| `./start_all_sensors.sh` | `ros2 launch eqm5_sensors_bringup eqm5_all.launch.py` |
 | `./tztek_camera.sh ros2 223 10` | `ros2 launch eqm5_camera camera.launch.py`（薄壳仍可用） |
 | `./tztek_camera.sh ros2 223 10 raw` | `ros2 launch eqm5_camera camera.launch.py format:=raw` |
 | `export CAMERA_STAMP_OFFSET_NS=...` | 参数 `stamp_offset_ns`（环境变量仍兼容读取） |
@@ -70,7 +70,7 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true gate_log:=/tmp/eqm5_ins
 ```
 
 `gate_log` 须是 INS 输出 tee 出来的日志——一键启动
-`eqm5_bringup eqm5_all.launch.py` 已内置该编排（INS 先启 → tee → 门 → 全组件），
+`eqm5_sensors_bringup eqm5_all.launch.py` 已内置该编排（INS 先启 → tee → 门 → 全组件），
 单独用相机时无需关心。
 
 ## raw 直喂注意事项（修改⑤口径）
@@ -96,10 +96,10 @@ YUY2→I420→rgb8 两步（与旧版逐位一致）。
 
 ## 已知事项 / 遗留
 
-1. **pipeid↔camera_0N 物理映射未实证**（内参表行序），上车遮挡验证清单见下。
+1. **camera_0N 物理安装对应未终验**（编号口径已由票③定版为端口序，权威 = hb_j5dev.json port 表），出图实景终验保留在上车清单。
 2. JPEG 链时间戳借 FIFO 队列传递（旧版借"文件名字符串+sscanf"传同一值，
    等价改造无磁盘 IO）；SDK `JPEGENC_MODE_MEMORY` 内存回调改造记后续票。
 3. `camera_drive/demo/ros2_demo` 二进制保留未删（等上车确认后清理）。
-4. 上车验收清单：遮挡逐路验证 camera_0N 映射与内参行序；raw 模式 ≥60s 长稳
+4. 上车验收清单：出图实景终验 camera_0N 物理对应（必要时调内参表行序）；raw 模式 ≥60s 长稳
    重点观察第 8~10s 是否停帧（`ros2 topic hz`）；重启后免 sudo 直起（udev 生效）；
    `ros2 topic hz /sensing/camera/camera_01/image/compressed` ≈ fps_cap。
