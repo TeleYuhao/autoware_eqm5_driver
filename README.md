@@ -281,9 +281,13 @@ ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测
 | `/sensing/gnss/fix` | INS570D | 100.1 Hz |
 | `/sensing/gnss/heading_deg` | INS570D | ~100 Hz |
 | `/sensing/imu/twist` | INS570D | ~100 Hz |
-| `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7（eqm5_camera） | ≈10 Hz（fps_cap；采集 10 Hz 硬件触发） |
+| `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7（eqm5_camera，format:=jpeg） | ≈10 Hz（fps_cap；采集 10 Hz 硬件触发） |
 | `/sensing/camera/camera_0N/image_raw` | GMSL 相机 ×7（format:=raw，rgb8 直喂） | ≈10 Hz（6.2MB/帧，需 CycloneDDS SHM） |
 | `/sensing/camera/camera_0N/camera_info` | GMSL 相机 ×7 | 随图像同戳发布 |
+
+> 前两行**二选一**（`format` 参数决定，每路相机只建一条发布链，不同时发布）；
+> 会同时看到 `compressed` 与 `image_raw` 的唯一场景 = 驱动跑 jpeg + Autoware 侧
+> 解压链还在（解压链输也叫 image_raw）——即修改⑤警告的切换期双发冲突，禁止。
 | `/actuator` | 底盘 CAN 反馈 | 9.9 Hz |
 | `/vehicle/status/{velocity,steering,gear,turn_indicators,hazard_lights}_status` | eqm5_vehicle_interface（/actuator 译出） | 10 Hz（随 /actuator） |
 | `/vehicle/status/control_mode` | eqm5_vehicle_interface（engage 心跳） | 10 Hz |
