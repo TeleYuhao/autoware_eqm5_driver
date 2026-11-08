@@ -98,11 +98,11 @@ private:
 class AgnocastCompressedPub final : public AgnocastPub<sensor_msgs::msg::CompressedImage>
 {
 public:
-  AgnocastCompressedPub(const std::string & topic, int cam_idx, long long stamp_offset_ns)
-  : AgnocastPub<sensor_msgs::msg::CompressedImage>(topic, PublisherQos{}), offset_ns_(stamp_offset_ns)
+  AgnocastCompressedPub(const std::string & topic, int cam_idx, const PublisherQos & qos,
+    long long stamp_offset_ns)
+  : AgnocastPub<sensor_msgs::msg::CompressedImage>(topic, qos), offset_ns_(stamp_offset_ns)
   {
     frame_id_ = eqm5_camera::frame_id(cam_idx);
-    (void)cam_idx;
   }
 
 protected:
@@ -150,8 +150,6 @@ inline std::shared_ptr<IImagePub> make_raw_publisher(
     return std::make_shared<agno_detail::AgnocastRawPub>(
       topic, cam_idx, width, height, qos, stamp_offset_ns);
   }
-#else
-  (void)cam_idx;
 #endif
   return std::make_shared<RawImagePublisher>(node, topic, cam_idx, width, height, qos,
     stamp_offset_ns);
@@ -164,12 +162,9 @@ inline std::shared_ptr<IImagePub> make_compressed_publisher(
 {
 #if defined(EQM5_AGNOCAST_ENABLED)
   if (agnocast_runtime_enabled()) {
-    return std::make_shared<agno_detail::AgnocastCompressedPub>(topic, cam_idx, stamp_offset_ns);
+    return std::make_shared<agno_detail::AgnocastCompressedPub>(
+      topic, cam_idx, qos, stamp_offset_ns);
   }
-#else
-  (void)cam_idx;
-  (void)width;
-  (void)height;
 #endif
   return std::make_shared<CompressedImagePublisher>(node, topic, cam_idx, width, height, qos,
     stamp_offset_ns);

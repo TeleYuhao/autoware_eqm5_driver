@@ -85,7 +85,7 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true gate_log:=/tmp/eqm5_ins
 
 - DDS/agnocast 双路径发布器已内置：编译期 `-DEQM5_AGNOCAST=ON` + 运行期
   `ENABLE_AGNOCAST=1` 切换（缺省纯 DDS，行为与历史逐位一致）；agnocast 触点
-  隔离在 `src/agnocast_transport.hpp`（含上车核对清单）
+  隔离在 `src/eqm5_camera/src/agnocast_transport.hpp`（含上车核对清单）
 - 车测全流程（容器透传、DDS 基线卡、A/B 判据、票 14 复测、回滚）：
   **`docs/容器化与agnocast车测指南.md`**；透传清单：`container/device-passthrough.md`；
   容器内自检：`container/check_env.sh`；架构决策：`docs/adr/0002`
@@ -93,10 +93,11 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true gate_log:=/tmp/eqm5_ins
 ## 测试与守卫
 
 ```bash
-bash src/eqm5_camera/selftest.sh    # 四段守卫：纯逻辑（掩码/端口排名/话题派生/
+bash src/eqm5_camera/selftest.sh    # 六段守卫：纯逻辑（掩码/端口排名/话题派生/
                                     # FrameGate/stamp offset/内参口径）+ libyuv 字节序
                                     # （aarch64）+ 节点源码语法（ROS 头）+ 集成接线
-                                    # （薄壳映射/授时门/launch 结构），x64 可跑，退出码即结果
+                                    # （薄壳映射/授时门/launch 结构）+ 树清洁/口径 lint，
+                                    # x64 可跑，退出码即结果
 ```
 
 aarch64 上 selftest 额外链接 vendored libyuv 跑 **I420ToRAW 字节序守卫**
@@ -107,7 +108,8 @@ YUY2→I420→rgb8 两步（与旧版逐位一致）。
 
 1. **camera_0N 物理安装对应未终验**（编号口径已由票③定版为端口序，权威 = hb_j5dev.json port 表），出图实景终验保留在上车清单。
 2. JPEG 链时间戳借 FIFO 队列传递（旧版借"文件名字符串+sscanf"传同一值，
-   等价改造无磁盘 IO）；SDK `JPEGENC_MODE_MEMORY` 内存回调改造记后续票。
+   等价改造无磁盘 IO）；SDK `JPEGENC_MODE_MEMORY` 内存回调改造已落票
+  `.scratch/perf-headroom/issues/16-camera-jpegenc-memory-mode.md`（wontfix 候选）。
 3. `camera_drive/demo/ros2_demo` 二进制保留未删（等上车确认后清理）。
 4. 上车验收清单：出图实景终验 camera_0N 物理对应（必要时调内参表行序）；raw 模式 ≥60s 长稳
    重点观察第 8~10s 是否停帧（`ros2 topic hz`）；重启后免 sudo 直起（udev 生效）；

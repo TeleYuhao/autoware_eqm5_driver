@@ -64,7 +64,7 @@ colcon build --symlink-install \
 ```
 
 - 编译期若报 wrapper 宏/头文件不匹配 → 按 §6 核对清单调整
-  `src/agnocast_transport.hpp`（agnocast 触点全部隔离在这一个文件）
+  `src/eqm5_camera/src/agnocast_transport.hpp`（agnocast 触点全部隔离在这一个文件）
 
 ### 5.2 A/B 对照（同一二进制，切 env 即切路径）
 

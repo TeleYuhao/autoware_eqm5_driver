@@ -9,7 +9,7 @@
 - 相机 ROS 2 发布重构为标准功能包 `src/eqm5_camera`（源码迁移，非包装二进制）；
 - 一键启动编排落宿于既有 `src/eqm5_sensors_bringup`（2026-11-08 整合定版：为避免
   双入口，原方案新建 `eqm5_bringup` 包已退役并入）——`eqm5_all.launch.py`：INS 先启
-  （`sync_host_clock:=true`）→ 授时门放行 → camera/lidar/radar/can 依次 include；
+  （`sync_host_clock:=true`）→ 授时门放行 → camera/lidar/radar/can 并发 include（同一门放行事件触发）；
   同包 `sensors_all.launch.xml` 保留为采集/录包场景（除相机/CAN，与 Autoware 栈互斥）；
 - `start_all_sensors.sh` git rm；`tztek_camera.sh` 的 `ros2` 分支降级为薄壳
   （参数原样映射 launch 参数），其余 SDK 功能分支不动；

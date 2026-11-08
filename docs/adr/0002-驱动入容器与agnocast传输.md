@@ -16,7 +16,7 @@
 
 相机侧工程件已备：`eqm5_camera` 的 DDS/agnocast 双路径发布器（编译期
 `EQM5_AGNOCAST` 门控 + 运行期 `ENABLE_AGNOCAST` 逐节点选择，camera_info 恒走
-DDS），agnocast 触点隔离在 `src/agnocast_transport.hpp` 单文件；容器透传清单
+DDS），agnocast 触点隔离在 `src/eqm5_camera/src/agnocast_transport.hpp` 单文件；容器透传清单
 与车测卡见 `src/eqm5_camera/docs/容器化与agnocast车测指南.md`。
 
 ## 被拒绝的替代方案

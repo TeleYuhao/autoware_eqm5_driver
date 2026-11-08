@@ -68,6 +68,7 @@ CompressedImagePublisher::CompressedImagePublisher(
   int width, int height, const PublisherQos & qos, long long stamp_offset_ns)
 {
   offset_ns_ = stamp_offset_ns;
+  frame_id_ = eqm5_camera::frame_id(cam_idx);  // 先于 camera_info 判定：info 被禁用时图像仍有正确 frame_id
   pub_ = node->create_publisher<sensor_msgs::msg::CompressedImage>(topic, qos.to_qos());
   setup_camera_info(node, cam_idx, derived_camera_info_topic(topic, 2),
     width, height, qos, info_pub_, info_, frame_id_, "compressed");
@@ -108,6 +109,7 @@ RawImagePublisher::RawImagePublisher(
 : width_(width), height_(height)
 {
   offset_ns_ = stamp_offset_ns;
+  frame_id_ = eqm5_camera::frame_id(cam_idx);  // 先于 camera_info 判定：info 被禁用时图像仍有正确 frame_id
   pub_ = node->create_publisher<sensor_msgs::msg::Image>(topic, qos.to_qos());
   setup_camera_info(node, cam_idx, derived_camera_info_topic(topic, 1),
     width, height, qos, info_pub_, info_, frame_id_, "raw");

@@ -51,7 +51,7 @@ private:
   uint32_t m_dwWidth = 0;
   int m_nChan = 0;      // pipeid
   int m_nFps = 0;
-  int m_nCamIdx = -1;   // 相机序号（配置全部端口升序排名，0 起；-1 退回用通道号）
+  int m_nCamIdx = -1;   // 相机序号（配置全部端口升序排名，0 起；-1 退回用管道号）
   int m_dwFormat = 0;
   int m_dwVideoIndex = 0;
   long m_llFrame = 0;

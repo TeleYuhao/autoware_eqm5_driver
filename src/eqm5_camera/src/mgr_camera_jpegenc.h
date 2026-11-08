@@ -49,7 +49,7 @@ private:
   int m_dwWidth = 0;
   int m_dwHeight = 0;
   int m_dwQuality = 75;
-  int m_nCamIdx = -1;        ///< 相机序号（配置全部端口升序排名，0 起；-1 退回用通道号）
+  int m_nCamIdx = -1;        ///< 相机序号（配置全部端口升序排名，0 起；-1 退回用管道号）
   void * m_pEncHandle = nullptr;
   std::queue<struct timespec> m_qFrameTs;  ///< 已送编码帧的时间戳（与编码回调同序弹出）
   std::mutex m_mutex;

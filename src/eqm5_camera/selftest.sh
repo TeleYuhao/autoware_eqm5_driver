@@ -13,10 +13,37 @@
 # =============================================================================
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WS_ROOT="$(cd "$DIR/../.." && pwd)"   # 仓库根
 CXX="${CXX:-g++}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAIL=0
+
+echo "== 树清洁守卫（vendor 脚本污染检测，retro-20261108 #1） =="
+if git -C "$DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
+    if git -C "$DIR" diff --exit-code -- camera_drive/lib camera_drive/cfg >/dev/null 2>&1; then
+        echo "  [OK]   camera_drive/lib,cfg 无未提交改动"
+    else
+        FAIL=$((FAIL+1))
+        echo "  [FAIL] camera_drive/lib|cfg 有未提交改动——多半是测试跑了厂商脚本（前奏拷贝 codec）"
+        echo "         还原: git checkout -- camera_drive/lib camera_drive/cfg"
+    fi
+else
+    echo "  [SKIP] 非 git 工作区，跳过树清洁守卫"
+fi
+
+echo "== 口径 lint（GLOSSARY _Avoid_ 词 + 退役包名，retro-20261108 #2） =="
+# 只扫 authored 代码（sdk/ 是 vendor 拷贝不动；start_all_sensors 在对照表/ADR 里是合法历史引用，不进 lint）
+LINT_HITS="$(grep -rn "通道号\|eqm5_bringup" \
+    "$DIR/src" "$DIR/include" "$DIR/launch" \
+    "$WS_ROOT/src/eqm5_sensors_bringup/launch" "$WS_ROOT/src/eqm5_ins570d/CMakeLists.txt" 2>/dev/null || true)"
+if [ -z "$LINT_HITS" ]; then
+    echo "  [OK]   无 _Avoid_ 词/退役包名残引"
+else
+    FAIL=$((FAIL+1))
+    echo "  [FAIL] 口径残引（改用 GLOSSARY 口径或现行包名）："
+    echo "$LINT_HITS" | head -5
+fi
 
 echo "== 编译纯逻辑自检 =="
 "$CXX" -std=c++17 -Wall -Wextra -I"$DIR/include" -I"$DIR/include/eqm5_camera" \

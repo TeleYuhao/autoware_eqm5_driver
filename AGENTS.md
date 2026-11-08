@@ -48,8 +48,15 @@ source install/setup.bash
   `bash src/eqm5_camera/selftest.sh`（纯逻辑 g++ 自检）；一键启动
   `ros2 launch eqm5_sensors_bringup eqm5_all.launch.py`（ADR-0001）。
   agnocast 双路径：编译 `-DEQM5_AGNOCAST=ON` + 运行 `ENABLE_AGNOCAST=1`，
-  触点隔离在 `src/agnocast_transport.hpp`；**改门控必须清 build/eqm5_camera**
+  触点隔离在 `src/eqm5_camera/src/agnocast_transport.hpp`；**改门控必须清 build/eqm5_camera**
   （票 08 导出缓存坑）；车测卡见 `src/eqm5_camera/docs/容器化与agnocast车测指南.md`（ADR-0002）
+- **远端并行**：本仓常有车机侧并行提交——会话开始 `git fetch` 并核对 `HEAD..origin/main`，
+  push 前再 fetch（trig_fps/bringup 包/映射口径都曾并行变化，例见 2026-11-08 变基）
+- **提交卫生**：提交前核对 message 与暂存文件集一一对应；vendor 二进制
+  （`camera_drive/lib`）出现未提交 diff 即还原
+- **ROS include 禁全量 glob**：`-I/opt/ros/humble/include/*` 会让 `dds/features.h`
+  遮蔽 glibc `features.h` 毒化特性宏——用精确包目录（范例
+  `src/eqm5_camera/scripts/syntax_check.sh`）
 - 只有 nebula_vanjee 接了 colcon test（ament gtest），其余包以上述 selftest 脚本为测试手段
 - **colcon 构建验证取真实退出码**：`colcon build | tail` 管道会吃掉退出码
   （2026-11-05 实训：宿主机首编假成功），验证须看 `echo
@@ -121,7 +128,8 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   `.../image_raw`、`.../camera_info`（口径见根 `GLOSSARY.md` 与包 README）；
   legacy 差异记录在 `camera_drive_ros2_修改说明.md`
 - **camera_0N 物理安装对应未终验**：编号口径已由上车清单票③定版（端口序，
-  权威 = hb_j5dev.json port 表）；物理安装对应以出图实景终验收口（包 README 验收清单）
+  权威 = hb_j5dev.json port 表，**口径权威文件 = `.scratch/vehicle-trip-20261106-checklist.md` §③**）；
+  物理安装对应以出图实景终验收口（包 README 验收清单）
 - `tztek_camera.sh` 的 demo/rtsp/diag 等旧分支仍用 sudo（拷解码库到 `/usr/lib`、
   设备节点授权）；`ros2` 分支已降级薄壳转发 `ros2 launch eqm5_camera`，设备权限由
   `src/eqm5_camera/scripts/setup_env.sh` 一次性安装（udev + systemd），不再每次 sudo

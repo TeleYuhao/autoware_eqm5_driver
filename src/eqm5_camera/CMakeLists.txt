@@ -38,7 +38,8 @@ endif()
 option(EQM5_AGNOCAST "编译 agnocast 发布路径（需车端 autoware_agnocast_wrapper）" ${EQM5_AGNOCAST_DEFAULT})
 if(EQM5_AGNOCAST)
   find_package(autoware_agnocast_wrapper REQUIRED)
-  # wrapper 的 setup CMake 函数：定义 USE_AGNOCAST_ENABLED 并接入 agnocast 依赖
+  # wrapper 的 setup CMake 函数：接入 agnocast 依赖并定义门控宏
+#   USE_AGNOCAST_ENABLED（本仓对应 EQM5_AGNOCAST_ENABLED，见 agnocast_transport.hpp）
   autoware_agnocast_wrapper_setup()
   message(STATUS "eqm5_camera: agnocast 发布路径已编译（运行期 ENABLE_AGNOCAST=1 启用）")
 endif()

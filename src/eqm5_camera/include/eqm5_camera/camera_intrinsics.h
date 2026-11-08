@@ -20,7 +20,7 @@ struct SCameraIntrinsics
 
 static const SCameraIntrinsics g_CamIntrinsics[7] =
 {
-    /* pipeid 0 ← camera_01 (pinhole, D=8) */
+    /* camIdx 0 (pipeid 0) ← camera_01 (pinhole, D=8) */
     { "rational_polynomial",
       { 3666.662139287, 0.0, 995.234115212,
              0.0, 3667.087665095, 538.362731345,
@@ -28,7 +28,7 @@ static const SCameraIntrinsics g_CamIntrinsics[7] =
       { -8.053936293, -70.629753132, -0.000759326, -0.000371715,
          12.762810544, -7.848148805, -72.385173460, -0.195921572 }, 8 },
 
-    /* pipeid 1 ← camera_02 (pinhole, D=8) */
+    /* camIdx 1 (pipeid 1) ← camera_02 (pinhole, D=8) */
     { "rational_polynomial",
       { 1016.833375084, 0.0, 958.791039926,
              0.0, 1016.673811723, 540.295955936,
@@ -36,7 +36,7 @@ static const SCameraIntrinsics g_CamIntrinsics[7] =
       { 21.764737345, 10.605688530, 0.000109116, 0.000022911,
          0.419898460, 22.164864235, 19.056614376, 2.646799224 }, 8 },
 
-    /* pipeid 2 ← camera_03 (pinhole, D=8) */
+    /* camIdx 2 (pipeid 2) ← camera_03 (pinhole, D=8) */
     { "rational_polynomial",
       { 1015.909848474, 0.0, 958.504053760,
              0.0, 1015.711464119, 538.175342040,
@@ -44,28 +44,28 @@ static const SCameraIntrinsics g_CamIntrinsics[7] =
       { 22.753222788, 11.492423081, -0.000002896, 0.000013854,
          0.476525130, 23.156527576, 20.345939946, 2.935414533 }, 8 },
 
-    /* pipeid 3 ← camera_04 (fisheye, D=4) */
+    /* camIdx 3 (pipeid 3) ← camera_04 (fisheye, D=4) */
     { "equidistant",
       { 517.6811052247, 0.0, 955.9771149060,
              0.0, 517.2565422596, 636.1519914084,
              0.0, 0.0, 1.0 },
       { 0.0950353054, -0.0111159965, -0.0079861141, 0.0016628194 }, 4 },
 
-    /* pipeid 4 ← camera_05 (fisheye, D=4) */
+    /* camIdx 4 (pipeid 4) ← camera_05 (fisheye, D=4) */
     { "equidistant",
       { 516.8996968662, 0.0, 960.1485382560,
              0.0, 517.0972724762, 638.6219994760,
              0.0, 0.0, 1.0 },
       { 0.0950464380, -0.0112955968, -0.0078769231, 0.0016466558 }, 4 },
 
-    /* pipeid 5 ← camera_06 (fisheye, D=4) */
+    /* camIdx 5 (pipeid 6) ← camera_06 (fisheye, D=4) */
     { "equidistant",
       { 518.1534203230, 0.0, 960.2593867022,
              0.0, 518.6262408708, 635.0820773757,
              0.0, 0.0, 1.0 },
       { 0.0950524853, -0.0103703677, -0.0088310856, 0.0019031119 }, 4 },
 
-    /* pipeid 6 ← camera_07 (fisheye, D=4) */
+    /* camIdx 6 (pipeid 7) ← camera_07 (fisheye, D=4) */
     { "equidistant",
       { 517.7707867116, 0.0, 961.9296195959,
              0.0, 517.8676917172, 638.3109267856,
