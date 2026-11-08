@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include "agnocast_transport.hpp"
 #include "camera_publish.h"
 #include "frame_gate.hpp"
 
@@ -67,5 +68,5 @@ private:
   std::condition_variable m_cv;
   std::atomic<bool> m_bRun{false};
   std::thread m_thread;
-  std::shared_ptr<eqm5_camera::RawImagePublisher> m_pPublisher;
+  std::shared_ptr<eqm5_camera::IImagePub> m_pPublisher;  ///< DDS/agnocast 经工厂二选一
 };

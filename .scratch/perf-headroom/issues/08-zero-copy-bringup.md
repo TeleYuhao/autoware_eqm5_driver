@@ -1,6 +1,6 @@
 # 08: 零拷贝落地路径——微基准已量化 DDS 税 33%/核，intra 优先、agnocast 对齐版本
 
-**Status:** ready-for-agent（分两步：intra 车上复测 → agnocast 版本对齐）
+**Status:** ready-for-agent（**2026-11-08 更新**：车端 autoware.universe 已升 0.53、agnocast 全量到位——"升新版 autoware 完整支持"路径解除；相机侧发布适配已备：`eqm5_camera` DDS/agnocast 双路径（EQM5_AGNOCAST 门控 + ENABLE_AGNOCAST 运行选择），触点隔离于 src/agnocast_transport.hpp，车测卡见 src/eqm5_camera/docs/容器化与agnocast车测指南.md，架构决策见 docs/adr/0002）
 
 ## 微基准结果（2026-11-05 实测，容器内，工具 /tmp/zc_bench 不入仓）
 

@@ -12,6 +12,7 @@
 #include <queue>
 #include <string>
 
+#include "agnocast_transport.hpp"
 #include "camera_publish.h"
 #include "frame_gate.hpp"
 #include "jpeg_encode_api.h"
@@ -54,5 +55,5 @@ private:
   std::mutex m_mutex;
   unsigned char * m_pYuv = nullptr;
   FrameGate m_FrameGate;     ///< 发布帧率限流（<=0 不限流），丢掉的帧不做转换/编码
-  std::shared_ptr<eqm5_camera::CompressedImagePublisher> m_pPublisher;
+  std::shared_ptr<eqm5_camera::IImagePub> m_pPublisher;  ///< DDS/agnocast 经工厂二选一
 };

@@ -81,6 +81,15 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true gate_log:=/tmp/eqm5_ins
   `camera_drive/camera_drive_ros2_修改说明.md` §修改⑤；
 - **切换期解压链与 raw 不能同跑**（`image_raw` 话题会双发冲突）。
 
+## 容器与 agnocast（车测）
+
+- DDS/agnocast 双路径发布器已内置：编译期 `-DEQM5_AGNOCAST=ON` + 运行期
+  `ENABLE_AGNOCAST=1` 切换（缺省纯 DDS，行为与历史逐位一致）；agnocast 触点
+  隔离在 `src/agnocast_transport.hpp`（含上车核对清单）
+- 车测全流程（容器透传、DDS 基线卡、A/B 判据、票 14 复测、回滚）：
+  **`docs/容器化与agnocast车测指南.md`**；透传清单：`container/device-passthrough.md`；
+  容器内自检：`container/check_env.sh`；架构决策：`docs/adr/0002`
+
 ## 测试与守卫
 
 ```bash

@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include "image_publisher_base.h"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/compressed_image.hpp"
@@ -38,7 +39,7 @@ struct PublisherQos
 };
 
 /// 压缩链发布器：<base>/image/compressed + <base>/camera_info
-class CompressedImagePublisher
+class CompressedImagePublisher : public IImagePub
 {
 public:
   /// @param topic 压缩链话题（compressed_topic() 产出）；camera_info 话题由它剥两段派生
@@ -47,7 +48,7 @@ public:
     rclcpp::Node::SharedPtr node, const std::string & topic, int cam_idx,
     int width, int height, const PublisherQos & qos, long long stamp_offset_ns);
 
-  bool Publisher(struct timespec st_time, const unsigned char * data, int data_len);
+  bool Publisher(struct timespec st_time, const unsigned char * data, int data_len) override;
 
 private:
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr pub_;
@@ -58,7 +59,7 @@ private:
 };
 
 /// raw 链发布器：<base>/image_raw（rgb8）+ <base>/camera_info
-class RawImagePublisher
+class RawImagePublisher : public IImagePub
 {
 public:
   /// @param topic raw 链话题（raw_topic() 产出）；camera_info 话题由它剥一段派生
@@ -67,7 +68,7 @@ public:
     rclcpp::Node::SharedPtr node, const std::string & topic, int cam_idx,
     int width, int height, const PublisherQos & qos, long long stamp_offset_ns);
 
-  bool Publisher(struct timespec st_time, const unsigned char * data, int data_len);
+  bool Publisher(struct timespec st_time, const unsigned char * data, int data_len) override;
 
 private:
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr pub_;

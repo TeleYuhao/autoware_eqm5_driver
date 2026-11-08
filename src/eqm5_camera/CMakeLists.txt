@@ -25,6 +25,25 @@ find_package(sensor_msgs REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 
 # ---------------------------------------------------------------------------
+# agnocast 双路径发布开关（车测 A/B 用；缺省 OFF = 纯 DDS，行为与历史逐位一致）
+#   编译期：colcon build --cmake-args -DEQM5_AGNOCAST=ON（或 env EQM5_AGNOCAST=1）
+#   运行期：ENABLE_AGNOCAST=1 逐节点选择（agnocast_runtime_enabled()）
+#   ⚠ 改动本开关后必须 rm -rf build/eqm5_camera——票 08 实证：wrapper 导出变化
+#     不触发下游重新 configure，不清缓存会用旧配置链接
+# ---------------------------------------------------------------------------
+set(EQM5_AGNOCAST_DEFAULT OFF)
+if(DEFINED ENV{EQM5_AGNOCAST} AND NOT "$ENV{EQM5_AGNOCAST}" STREQUAL "0")
+  set(EQM5_AGNOCAST_DEFAULT ON)
+endif()
+option(EQM5_AGNOCAST "编译 agnocast 发布路径（需车端 autoware_agnocast_wrapper）" ${EQM5_AGNOCAST_DEFAULT})
+if(EQM5_AGNOCAST)
+  find_package(autoware_agnocast_wrapper REQUIRED)
+  # wrapper 的 setup CMake 函数：定义 USE_AGNOCAST_ENABLED 并接入 agnocast 依赖
+  autoware_agnocast_wrapper_setup()
+  message(STATUS "eqm5_camera: agnocast 发布路径已编译（运行期 ENABLE_AGNOCAST=1 启用）")
+endif()
+
+# ---------------------------------------------------------------------------
 # TZTEK SDK（vendored，见 sdk/）：构建期与运行期都在车机上，按 /proc/version
 # 选编解码库版本（jp5/jp6），与旧 Makefile 口径一致。
 # ---------------------------------------------------------------------------
@@ -72,6 +91,9 @@ target_link_libraries(tztek_camera_node
   -L/usr/lib/aarch64-linux-gnu/tegra -lnvbufsurface -lnvbufsurftransform
 )
 ament_target_dependencies(tztek_camera_node rclcpp sensor_msgs ament_index_cpp)
+if(EQM5_AGNOCAST)
+  target_compile_definitions(tztek_camera_node PRIVATE EQM5_AGNOCAST_ENABLED=1)
+endif()
 
 # 运行期库解析：安装树内相对路径（lib/eqm5_camera → share/eqm5_camera/sdk），
 # dlopen（sensorlib/codec）同时由 launch 注入 LD_LIBRARY_PATH 兜底，二者都不碰 /usr/lib

@@ -46,7 +46,10 @@ source install/setup.bash
 - `eqm5_camera` 仅 aarch64 车机可编（TZTEK SDK vendored 于包内，CMake 按
   `/proc/version` 选 codec）；x64 开发机 CMake 自动跳过节点构建，守卫走
   `bash src/eqm5_camera/selftest.sh`（纯逻辑 g++ 自检）；一键启动
-  `ros2 launch eqm5_sensors_bringup eqm5_all.launch.py`（ADR-0001）
+  `ros2 launch eqm5_sensors_bringup eqm5_all.launch.py`（ADR-0001）。
+  agnocast 双路径：编译 `-DEQM5_AGNOCAST=ON` + 运行 `ENABLE_AGNOCAST=1`，
+  触点隔离在 `src/agnocast_transport.hpp`；**改门控必须清 build/eqm5_camera**
+  （票 08 导出缓存坑）；车测卡见 `src/eqm5_camera/docs/容器化与agnocast车测指南.md`（ADR-0002）
 - 只有 nebula_vanjee 接了 colcon test（ament gtest），其余包以上述 selftest 脚本为测试手段
 - **colcon 构建验证取真实退出码**：`colcon build | tail` 管道会吃掉退出码
   （2026-11-05 实训：宿主机首编假成功），验证须看 `echo

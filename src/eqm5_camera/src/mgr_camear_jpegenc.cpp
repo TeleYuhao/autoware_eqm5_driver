@@ -41,7 +41,7 @@ CMgrCameraJpegEnc::CMgrCameraJpegEnc(
   m_nCamIdx(dw_cam_idx)
 {
   m_FrameGate.set_cap(dw_fps_cap);
-  m_pPublisher = std::make_shared<eqm5_camera::CompressedImagePublisher>(
+  m_pPublisher = eqm5_camera::make_compressed_publisher(
     node, eqm5_camera::compressed_topic((m_nCamIdx >= 0) ? m_nCamIdx : m_dwChan),
     (m_nCamIdx >= 0) ? m_nCamIdx : m_dwChan, dw_width, dw_height, qos, stamp_offset_ns);
 }

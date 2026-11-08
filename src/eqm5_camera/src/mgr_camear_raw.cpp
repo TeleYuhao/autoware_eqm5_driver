@@ -23,7 +23,7 @@ bool CMgrCameraRaw::Init()
 {
   // 话题名：相机序号优先用配置端口排名（端口不连续时 pipeid+1 会编错号），未知时退回通道号
   int n_cam_idx = (m_nCamIdx >= 0) ? m_nCamIdx : m_dwChan;
-  m_pPublisher = std::make_shared<eqm5_camera::RawImagePublisher>(
+  m_pPublisher = eqm5_camera::make_raw_publisher(
     node_, eqm5_camera::raw_topic(n_cam_idx), n_cam_idx, m_dwWidth, m_dwHeight,
     qos_, stamp_offset_ns_);
 
