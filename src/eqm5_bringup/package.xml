@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>eqm5_bringup</name>
+  <version>0.1.0</version>
+  <description>EQM5 全传感器一键启动编排（INS 先启 → 授时门 → camera/lidar/radar/can），start_all_sensors.sh 的 ros2 launch 替代</description>
+  <maintainer email="yuhao@wut.edu.cn">Yuhao du</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>eqm5_camera</exec_depend>
+  <exec_depend>eqm5_ins570d</exec_depend>
+  <exec_depend>nebula_vanjee</exec_depend>
+  <exec_depend>pe_ars408_ros</exec_depend>
+  <exec_depend>can_board_driver</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
