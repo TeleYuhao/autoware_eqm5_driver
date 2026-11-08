@@ -6,7 +6,7 @@
 | 传感器 | 型号 / 数量 | 接口 | 驱动包 |
 |---|---|---|---|
 | 激光雷达 | Vanjee 760 前/后 + Vanjee 750 左/右 (4 线) | 以太网 (192.168.10.0/24) | `src/nebula_vanjee` |
-| 环视相机 | GMSL 相机 ×7 (TZTEK 套件) | GMSL 解串器 (max9296) | `camera_drive/` (非 ROS 包) |
+| 环视相机 | GMSL 相机 ×7 (TZTEK 套件) | GMSL 解串器 (max9296) | `src/eqm5_camera`（ROS 2 包，SDK vendored） |
 | 组合导航 | 导远 INS570D ×1 | 串口 `/dev/ttysWK1` | `src/eqm5_ins570d` |
 | 线控底盘 | VCU/ABS/ESC/BCM CAN 反馈 + ACU 控制 ×1 | SocketCAN `can0` (500 kbit/s) | `src/can_board_driver` |
 | 毫米波雷达 | Continental ARS408 前/后 ×2 | CAN (`can1`, 2026-10-22 实测) | `src/ars408_driver`（官方驱动） |
@@ -18,9 +18,11 @@ Autoware 感知/定位链路。
 
 ```
 official_driver/
-├── camera_drive/           # 7 路 GMSL 相机驱动（TZTEK SDK，独立可执行，非 ROS 包）
-│   └── tztek_camera.sh     # 相机入口脚本（初始化 / 取图 / ROS2 发布）
+├── camera_drive/           # 相机 TZTEK SDK 原料/工具/历史 demo（ROS2 发布已迁出；
+│   └── tztek_camera.sh     #   ros2 分支为薄壳转发 launch，其余 demo/rtsp/diag 功能不变）
 ├── src/
+│   ├── eqm5_camera/        # 7 路 GMSL 相机 ROS 2 驱动（单节点 compressed/raw + camera_info，仅 aarch64 编）
+│   ├── eqm5_sensors_bringup/ # 双 launch 编排：eqm5_all(完整外场,ADR-0001) + sensors_all(采集场景)
 │   ├── nebula_vanjee/      # 4×Vanjee 激光雷达驱动（基于 Autoware nebula 框架）
 │   ├── eqm5_ins570d/       # INS570D 组合导航 rclcpp 驱动（BDDB0B 私有协议解析）
 │   ├── can_board_driver/   # 线控底盘 CAN 驱动（03Ax 反馈解析 + 0x30x 控制编码）
@@ -34,8 +36,8 @@ official_driver/
 │   └── autoware_cmake/     # 构建基础设施
 ├── tools/
 │   └── ins570d_diag/       # INS570D 频率诊断（双波特率抓包 + 5 类根因自动判定）
-├── start_all_sensors.sh           # 一键后台启动（SSH/无桌面）
-├── start_all_sensors_terminals.sh # 一键分终端启动（桌面调试，每驱动一个窗口）
+├── start_all_sensors_terminals.sh # 【遗留待退役】分终端调试脚本（未随 ADR-0001 迁移，建议改用上方 launch）
+├── docs/                   # ADR（启动退役/容器化+agnocast）、授时方案
 └── install/ build/ log/    # colcon 产物（不应上传仓库）
 ```
 
@@ -46,8 +48,8 @@ official_driver/
 - SocketCAN `can0` 已拉起且 500 kbit/s（`ip -details link show can0` 查看）
 - SocketCAN `can1`（毫米波 ARS408，接法/波特率上车实测，见包内 README）
 - 串口 `/dev/ttysWK1` 可读写（INS570D）
-- 相机启动脚本内部使用 `sudo`（拷贝解码库到 `/usr/lib`、设备节点授权），
-  运行时可能需要输入一次密码
+- 相机设备权限：宿主机一次性 `sudo bash src/eqm5_camera/scripts/setup_env.sh`
+  （udev + systemd oneshot，重启后持续生效；SDK 库随包自带，不再拷 `/usr/lib`）
 
 ## 编译
 
@@ -58,9 +60,9 @@ source /opt/ros/humble/setup.bash
 colcon build --symlink-install
 source install/setup.bash
 
-# 相机驱动为厂家预编译 SDK，车机上已带 ros2_demo 可执行文件；
-# 如需重编（仅 aarch64 车机）：
-cd camera_drive/demo && ./build.sh 4    # 产出 demo/ros2_demo
+# 相机包（TZTEK SDK vendored 于包内，仅 aarch64 车机编译；x64 开发机自动跳过）：
+# 整仓 colcon build 已包含；单包重编：
+colcon build --symlink-install --packages-select eqm5_camera
 ```
 
 > `eqm5_vehicle_interface` 是仓库内唯一依赖 Autoware 消息层
@@ -75,49 +77,43 @@ cd camera_drive/demo && ./build.sh 4    # 产出 demo/ros2_demo
 bash src/can_board_driver/selftest.sh    # 0x301/0x303 编码自测
 bash src/eqm5_ins570d/selftest.sh        # INS 协议解析自测（136 项断言）
 bash src/ars408_driver/selftest.sh       # ARS408 官方解析器合成帧自测
+bash src/eqm5_camera/selftest.sh         # 相机六段守卫（纯逻辑/字节序/语法/接线/树清洁/口径 lint）
 ```
 
 ## 一键启动
 
-**方式一：单窗口多标签启动（车机桌面调试推荐）** —— 所有驱动在**同一个终端窗口**
-的 5 个标签页里（**组合导航INS/相机/激光雷达/毫米波/底盘**，授时编排下 INS 最先
-启动），点击标签或 `Alt+1..5` 切换；
-每个标签实时滚动输出、崩溃后显示退出码、相机 sudo 密码可交互输入；
-关闭整个窗口即全部停止：
+**标准入口（ADR-0001：bash 编排已退役，统一 ros2 launch）**：
 
 ```bash
-./start_all_sensors_terminals.sh               # 1 个窗口 + 5 个标签页(INS先启授时→其余)
-./start_all_sensors_terminals.sh camera lidar  # 只开指定组件（camera lidar radar ins can）
-./start_all_sensors_terminals.sh stop          # 全部停止
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py
+# 编排 = INS 先启(输出 tee /tmp/eqm5_ins.log) → 授时门放行 → camera/lidar/radar/can 并发拉起
 ```
 
-**方式二：后台启动（SSH / 无桌面环境）** —— 日志写入 `sensor_logs/<组件名>.log`：
+常用 launch 参数（均可不设）：
 
 ```bash
-./start_all_sensors.sh                # 启动全部：相机 + 4 雷达 + 毫米波 + INS + 底盘 CAN
-./start_all_sensors.sh camera lidar   # 只启动指定组件（camera lidar radar ins can）
-./start_all_sensors.sh status         # 查看运行状态
-./start_all_sensors.sh stop           # 停止全部
-./start_all_sensors.sh stop camera    # 停止指定组件
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py \
+    camera_mask:=223 camera_fps_cap:=10 camera_format:=raw   # 相机掩码/限流/格式
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py can_mode:=0      # 底盘模式 0 自动/1 纵标/2 横标
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_port:=/dev/ttysWK1 ins_baud:=115200
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py \
+    ins_sync_host_clock:=false gate_timeout_s:=0   # 完全回滚授时编排(旧 INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip)
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py gate_timeout_s:=120   # 授时门超时放宽
 ```
 
-常用环境变量覆盖（均可不设，用默认值）：
-
-```bash
-CAMERA_MASK=223 ./start_all_sensors.sh          # 相机掩码，223 = 全部 7 路
-INS_BAUD=230400 ./start_all_sensors.sh          # INS 波特率（默认 115200，见下文）
-CAN_MODE=0 ./start_all_sensors.sh               # 底盘模式 0 自动驾驶 / 1 纵向标定 / 2 横向标定
-LIDAR_ARGS="launch_hw:=false" ./start_all_sensors.sh  # 雷达附加 launch 参数
-# 授时编排（无参数全启时生效，详见 docs/ins570d-授时与时基统一方案.md §6）：
-INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip ./start_all_sensors.sh   # 完全回滚旧启动行为
-TIMESYNC_GATE_TIMEOUT_S=120 ./start_all_sensors.sh                # 授时门超时放宽
-```
-
-> **授时编排**：无参数全启时 INS 最先启动，其余组件等"授时门"放行后才启动
+> **授时编排**：INS 最先启动，其余组件等"授时门"放行后并发拉起
 > （等 GPS 步进完成或 δ 收敛，默认 60s 超时告警放行不阻塞出车），
 > 让雷达/相机等跟随主机钟的传感器不跨越时钟步进。
+> 决策与后果（INS 日志路径、can0 前置、停止方式）见 `docs/adr/0001`。
 
-各组件日志写在 `sensor_logs/<组件名>.log`。
+**采集/录包场景**（不含相机/CAN/授时门，与 Autoware 栈互斥——栈内已带 LiDAR 驱动勿双开）：
+
+```bash
+ros2 launch eqm5_sensors_bringup sensors_all.launch.xml sync_host_clock:=true
+```
+
+**【遗留】** `start_all_sensors_terminals.sh`（分终端桌面调试）未随 ADR-0001 迁移：
+相机分支经薄壳仍可用，但编排/停止口径已过时，建议改用上方 launch（待退役）。
 
 ⚠️ **安全提示**：`can_board_driver` 会以 10ms 周期向底盘 VCU 发送控制帧
 （0x301/0x302/0x303）。无上位机指令时按看门狗逻辑只发"无请求"并保持反馈，
@@ -150,28 +146,31 @@ ros2 topic hz /sensing/lidar/front/pointcloud_raw_ex   # 期望 ~10 Hz
 
 单独调试某一台时可用单雷达 launch：`vanjee_launch_all_hw.xml`。
 
-### 2. 环视相机 ×7（GMSL / TZTEK SDK）
+### 2. 环视相机 ×7（GMSL / TZTEK SDK，`src/eqm5_camera`）
 
 ```bash
-cd camera_drive
-./tztek_camera.sh ros2 223        # 223 = 0b11011111，全部 7 路相机（端口{0,1,2,3,4,6,7}，5 号槽空）
-./tztek_camera.sh ros2 15 10      # 只取 0~3 号，且 ROS2 发布限 10 fps（采集不变）
-./tztek_camera.sh -h              # 帮助及其它功能（demo/jpg/rtsp/show/init/parm…）
+# 一次性系统准备（宿主机；udev + systemd oneshot，重启后持续生效）
+sudo bash src/eqm5_camera/scripts/setup_env.sh
+
+source install/setup.bash
+ros2 launch eqm5_camera camera.launch.py                    # 缺省 = 7 路 jpeg @10fps（旧命令等价）
+ros2 launch eqm5_camera camera.launch.py mask:=15           # 只启用 0~3 号（掩码口径见根 GLOSSARY.md）
+ros2 launch eqm5_camera camera.launch.py format:=raw        # raw rgb8 直喂（Autoware 侧切换清单见包 README）
+ros2 launch eqm5_camera camera.launch.py wait_gate:=true    # 等 INS 授时门放行（单独起相机时）
 ```
 
-脚本会自动按 JetPack 版本装载解码库并初始化相机（`init`），无需单独初始化。
-掩码 bitN 对应 GMSL 端口 N，本车端口为 {0,1,2,3,4,6,7}（7 路，5 号槽位空置），
-全开为 223；掩码传空串则按 `cfg/hb_j5dev.json` 自动算全掩码。
+旧命令 `./tztek_camera.sh ros2 223 10 [raw]` 仍可用（薄壳转发上方 launch，
+参数原样映射）；脚本其余功能（demo/jpg/rtsp/show/init/parm/diag）不变。
+采集为硬件触发 10 Hz（`trig_fps`），发布限流 `fps_cap` 缺省 10——只丢发布帧不改采集。
 
 ```bash
-ros2 topic list | grep compressed        # 确认话题出现
-ros2 topic hz /sensing/camera/camera_01/image/compressed   # 期望 ~30 Hz
+ros2 topic list | grep -E "compressed|image_raw|camera_info"   # 确认话题出现
+ros2 topic hz /sensing/camera/camera_01/image/compressed       # 期望 ≈10 Hz（fps_cap）
 ```
 
-> 话题名以 `ros2 topic list` 实际输出为准：当前构建按
-> `camera_drive/camera_drive_ros2_修改说明.md` 发布 Autoware 风格话题
-> `/sensing/camera/camera_0N/image/compressed`（旧版固件为 `/cam<N>/compressed`），
-> `camera_info`/内参定制亦见该文档。
+> 参数/话题/QoS/时间戳补偿/agnocast 车测入口详见 `src/eqm5_camera/README.md` 与
+> `src/eqm5_camera/docs/容器化与agnocast车测指南.md`；历史定制（修改①~⑤）见
+> `camera_drive/camera_drive_ros2_修改说明.md`。
 
 ### 3. 组合导航 INS570D（IMU + GNSS）
 
@@ -282,7 +281,9 @@ ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测
 | `/sensing/gnss/fix` | INS570D | 100.1 Hz |
 | `/sensing/gnss/heading_deg` | INS570D | ~100 Hz |
 | `/sensing/imu/twist` | INS570D | ~100 Hz |
-| `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7 | 限流值（脚本默认 10 Hz），不限流 ~30 Hz |
+| `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7（eqm5_camera） | ≈10 Hz（fps_cap；采集 10 Hz 硬件触发） |
+| `/sensing/camera/camera_0N/image_raw` | GMSL 相机 ×7（format:=raw，rgb8 直喂） | ≈10 Hz（6.2MB/帧，需 CycloneDDS SHM） |
+| `/sensing/camera/camera_0N/camera_info` | GMSL 相机 ×7 | 随图像同戳发布 |
 | `/actuator` | 底盘 CAN 反馈 | 9.9 Hz |
 | `/vehicle/status/{velocity,steering,gear,turn_indicators,hazard_lights}_status` | eqm5_vehicle_interface（/actuator 译出） | 10 Hz（随 /actuator） |
 | `/vehicle/status/control_mode` | eqm5_vehicle_interface（engage 心跳） | 10 Hz |
@@ -303,7 +304,9 @@ Jetson 主机钟（由 INS GPS 步进授时）。全车时基继承关系、参�
 ```
 
 - 覆盖：4× 激光雷达 `pointcloud_raw_ex`、IMU/GNSS 全部话题、底盘 `/actuator`、
-  毫米波 ×2（`objects` RadarTracks）+ `/sensing/radar/can_raw` 原始帧、7× 相机压缩图 + 6× camera_info
+  毫米波 ×2（`objects` RadarTracks）+ `/sensing/radar/can_raw` 原始帧、
+  7× 相机压缩图 + camera_info（**format:=raw 模式下话题为 image_raw，
+  录包前核对该脚本话题清单**是否已切）
 - 实测带宽 ~130 MB/s ≈ **0.5 TB/小时**（点云占 90%），mcap 存储、4GB 自动分片；
   车机 NVMe（1.7T 空闲）约可连续录 3 小时
 - 回放 `ros2 bag play <目录>`；录完看 `Total lost` 比例（启动瞬间的 BEST_EFFORT
@@ -318,8 +321,10 @@ Jetson 主机钟（由 INS GPS 步进授时）。全车时基继承关系、参�
   雷达为 UDP 直连主机端口，防火墙需放行 2001/3001/4001/5001。
 - **CAN 无反馈**：`ip -details link show can0` 确认 `UP` 且 `bitrate 500000`；
   未拉起时 `sudo ip link set can0 up type can bitrate 500000`。
-- **相机启动报权限错误**：`tztek_camera.sh` 需要 sudo（首次会提示输密码）；
-  确认 `/dev/video*`、`/dev/ttyTHS*` 归 `nvidia` 用户所有。
+- **相机启动报权限错误**：宿主机跑一次
+  `sudo bash src/eqm5_camera/scripts/setup_env.sh`（udev+systemd，重启持续生效）；
+  容器内用 `src/eqm5_camera/container/check_env.sh` 自检。旧 `tztek_camera.sh`
+  的 sudo 流程仅剩 demo/rtsp 等分支需要。
 - **INS 无数据**：确认串口 `/dev/ttysWK1` 存在；两个波特率（115200/230400）
   都试一次，节点日志每 5s 打一行帧统计可判断。
   
