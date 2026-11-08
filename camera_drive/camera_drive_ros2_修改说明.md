@@ -1,5 +1,11 @@
 # camera_drive ROS2 发布修改说明
 
+> ⚠️ **本文 ROS2 相关内容已迁移（2026-11-08）**：ROS2 发布功能已重构为标准功能包
+> `src/eqm5_camera`（单节点、参数化 launch，见 `src/eqm5_camera/README.md` 与
+> `docs/adr/0001-*.md`）；`./tztek_camera.sh ros2 ...` 降级为薄壳转发。
+> 本文保留作为历史口径与 §6 遗留问题、§7 检查清单的权威记录（其中"pipeid 映射
+> 未实证""raw 长稳停帧观察"两条仍未闭环，随迁至包 README 验收清单）。
+
 > 用途：在**车机（aarch64）**上编译并启用 `camera_drive` 的 ROS2 图像发布，修改话题名与帧率，
 > 并可选补齐 `camera_info` 以对接 Autoware 标定链路。
 > 生成日期：2026-10-19　　代码基线：`eqm5_driver/camera_drive` @ 2025-09-19

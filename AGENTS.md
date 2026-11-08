@@ -15,9 +15,10 @@ NVIDIA Jetson（aarch64，JetPack 6 / R36）。所有数据按 Autoware 规范�
 | `src/eqm5_vehicle_interface/` | Autoware 车辆接口桥接层：`/control/command/*` ↔ `controllon`/`controllat`、`actuator` → `/vehicle/status/*`；档位/踏板/转向映射参数化 | colcon 包；**仓库内唯一依赖 Autoware 消息层的包**（构建需源 Autoware 层，见编译节） |
 | `src/ars408_driver/` | Continental ARS408 前/后毫米波（官方驱动 pe_ars408_ros，can1，id_base 0x600/0x610 分址） | vendored 官方驱动 + 本地补丁（见包 README 改动清单） |
 | `src/common_msgs_humble/` | 自定义消息（Controllon/Controllat/Actuator 等） | 消息包，新增 msg 放这里 |
-| `camera_drive/` | 7 路 GMSL 相机（TZTEK 厂家 SDK） | **非 ROS/colcon 包**，SDK 预编译；入口 `tztek_camera.sh` |
+| `camera_drive/` | 7 路 GMSL 相机（TZTEK 厂家 SDK）**原料目录**：SDK 预编译库、demo、标定工具、修改说明 | **非 ROS/colcon 包**；ROS2 发布已迁出，`tztek_camera.sh` 仅剩 SDK 旧功能 + `ros2` 分支薄壳 |
+| `src/eqm5_camera/` | 7 路 GMSL 相机 ROS 2 驱动：单节点发布 `/sensing/camera/camera_0N`（compressed/raw + camera_info），SDK vendored 于包内 | colcon 包；仅 aarch64 可编（x64 CMake 门控跳过）；selftest.sh 守卫 |
+| `src/eqm5_bringup/` | 全传感器一键启动编排：INS 先启 → 授时门 → camera/lidar/radar/can（`start_all_sensors.sh` 的替代，见 ADR-0001） | colcon 包（纯 launch） |
 | `src/nebula_core/`、`src/diagnostic_updater/`、`src/autoware_cmake/` | nebula 框架核心 / 诊断库 / 构建基建 | 上游依赖，一般不改动 |
-| `start_all_sensors.sh` | 一键启停全部传感器（组件：camera lidar ins can），日志在 `sensor_logs/` | — |
 
 ## 编译与测试
 
@@ -42,6 +43,10 @@ source install/setup.bash
   后整仓可建；开发机先挂 `~/Code/Autoware_tools/autoware_msgs_prebuilt` 预编译层
   （AMENT_PREFIX_PATH + CMAKE_PREFIX_PATH），纯传感器环境
   `--packages-skip eqm5_vehicle_interface`
+- `eqm5_camera` 仅 aarch64 车机可编（TZTEK SDK vendored 于包内，CMake 按
+  `/proc/version` 选 codec）；x64 开发机 CMake 自动跳过节点构建，守卫走
+  `bash src/eqm5_camera/selftest.sh`（纯逻辑 g++ 自检）；一键启动
+  `ros2 launch eqm5_bringup eqm5_all.launch.py`（ADR-0001）
 - 只有 nebula_vanjee 接了 colcon test（ament gtest），其余包以上述 selftest 脚本为测试手段
 - **colcon 构建验证取真实退出码**：`colcon build | tail` 管道会吃掉退出码
   （2026-11-05 实训：宿主机首编假成功），验证须看 `echo
@@ -78,6 +83,9 @@ source install/setup.bash
 - CAN 报文编解码一律走 `chassis_driver/command_<hexid>.{h,cpp}` 的
   `UpdateData/Reset` 模式，节点层不直接拼字节
 - 自定义话题类型统一用 `common_msgs_humble`，不要在驱动包内另建 msg
+- `eqm5_camera` 的 `include/eqm5_camera/` 纯逻辑头（camera_naming / frame_gate /
+  stamp_offset）必须保持**无 ROS、无第三方依赖**——这是 selftest.sh 能脱离
+  colcon 独立 g++ 编译的前提（同 ins570d_protocol 惯例）
 - Autoware 语义映射（档位枚举、踏板↔加速度、方向盘↔轮胎角、灯光位）一律放
   `eqm5_vehicle_interface` 桥接层，`can_board_driver` 保持厂商协议语义不动
   （ADR-0003）；桥接层 launch 默认 `rx_only:=true`，实车权威入口在
@@ -106,23 +114,28 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   链路统计 `implausible` 持续增长 = 链路劣化信号，排查清单见
   `.scratch/ins-poison-frames/`。改门限/门逻辑必跑 selftest（T10~T13 真实毒帧回归）；
   抓包异常值定位用 `tools/analyze_values.py`（值域分布/跳变/L1 口径复核）
-- 相机话题名视构建版本而定：当前为 Autoware 风格
-  `/sensing/camera/camera_0N/image/compressed`，旧固件为 `/cam<N>/compressed`，
-  以 `ros2 topic list` 实际输出为准
-- `tztek_camera.sh` 内部用 sudo（拷解码库到 `/usr/lib`、设备节点授权），
-  后台启动前先 `sudo -v` 缓存凭据
+- 相机话题名已随 `eqm5_camera` 定型：`/sensing/camera/camera_0N/image/compressed`、
+  `.../image_raw`、`.../camera_info`（口径见根 `GLOSSARY.md` 与包 README）；
+  legacy 差异记录在 `camera_drive_ros2_修改说明.md`
+- **camera_0N 物理映射未实证**：eqm5_camera 内参表行序按"配置端口升序排名 =
+  标定相机序号"假设编排，上车须逐路遮挡验证（包 README 验收清单）
+- `tztek_camera.sh` 的 demo/rtsp/diag 等旧分支仍用 sudo（拷解码库到 `/usr/lib`、
+  设备节点授权）；`ros2` 分支已降级薄壳转发 `ros2 launch eqm5_camera`，设备权限由
+  `src/eqm5_camera/scripts/setup_env.sh` 一次性安装（udev + systemd），不再每次 sudo
 - `camera_drive/demo` 的 frame_id 修复、camera_info 补齐等定制记录在
-  `camera_drive/camera_drive_ros2_修改说明.md`
-- **授时编排**（时基权威见 `docs/ins570d-授时与时基统一方案.md` §6）：无参数
-  全启时 INS 最先启动、授时门放行后其余组件才启动；跳过/回滚用
-  `INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip`。单测在
+  `camera_drive/camera_drive_ros2_修改说明.md`；`demo/ros2_demo` 二进制已废弃
+  （逻辑在 src/eqm5_camera），保留待上车确认后删除
+- **授时编排**（时基权威见 `docs/ins570d-授时与时基统一方案.md` §6；ADR-0001）：
+  `ros2 launch eqm5_bringup eqm5_all.launch.py` 内置编排——INS 先启（输出 tee 到
+  `/tmp/eqm5_ins.log` 供门监看）→ 授时门放行 → camera/lidar/radar/can；回滚旧行为
+  `ins_sync_host_clock:=false gate_timeout_s:=0`。单测在
   `src/eqm5_ins570d/tools/test_*.sh`，改门逻辑必跑
 - **雷达设备时间勿开**：4 个 Vanjee yaml 的 `use_sensor_time` 默认 false；
   是否可切等 D1 判定（工具 `nebula_vanjee/tools/lidar_clock_verdict.py`，
   票 `.scratch/timesync/issues/02-*.md`），未同步时打开会把自由晶振漂移带进戳
-- **相机时间戳补偿**：`CAMERA_STAMP_OFFSET_NS` 环境变量（默认不设=0）；
-  标定工具 `camera_drive/tools/calib_camera_latency.py`，参考值与未竟上车项在
-  票 03；重编仅 aarch64（含此改动的 `ros2_demo` 上车后需重编验证）
+- **相机时间戳补偿**：eqm5_camera 参数 `stamp_offset_ns`（0 时回退环境变量
+  `CAMERA_STAMP_OFFSET_NS`，默认 0）；标定工具
+  `camera_drive/tools/calib_camera_latency.py`，参考值与未竟上车项在票 03
 - **ARS408 官方驱动门控**：`pe_ars408_ros` 要求先收到 0x201 RadarState 才发布
   目标（`/sensing/radar/*/objects`）；candump 有 0x60x 无话题时先查 0x201。
   id_base 分址（0x600/0x610）与 DLC 容差是本地补丁，改解析器必跑
@@ -164,7 +177,8 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
 - 根 `README.md` — 硬件配置表、全部话题/频率速查、常见问题排查
 - `src/eqm5_ins570d/README.md` — BDDB0B 协议字段表、63/88B 帧判定差异说明
 - `src/eqm5_vehicle_interface/README.md` — 桥接层数据流、双层看门狗、M3 前上车验收清单与待补项
-- `camera_drive/camera_drive_ros2_修改说明.md` — 相机话题名/frame_id/camera_info 定制与遗留问题
+- `src/eqm5_camera/README.md` — 相机包参数表、库解析边界、授时门用法、上车验收清单
+- `camera_drive/camera_drive_ros2_修改说明.md` — 相机话题名/frame_id/camera_info 定制与遗留问题（ROS2 部分已迁至 src/eqm5_camera）
 
 ## Agent skills
 
