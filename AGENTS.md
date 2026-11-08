@@ -169,7 +169,7 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
 - `src/eqm5_ins570d/README.md` 引用的 `asensing_ros_driver/` 协议表在本仓库
   **之外**；仓库内协议权威以 `ins570d_protocol.h` 的注释为准
 - 在 `set -u` 的脚本里 source ROS setup.bash 前需临时 `set +u`（见
-  start_all_sensors.sh 的 source_ros）
+  start_all_sensors.sh 退役前的 source_ros 惯例）
 - `build/ install/ log/ sensor_logs/` 均为产物且已 gitignore，不要提交
 
 ## 必读文档

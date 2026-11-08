@@ -43,7 +43,7 @@ ros2 launch eqm5_camera camera.launch.py format:=raw      # raw rgb8 直喂
 | 参数 | 缺省 | 说明 |
 |---|---|---|
 | `mask` | `223` | 相机掩码（2^pipeid 之和；223=端口 {0,1,2,3,4,6,7}）；`<=0` 回退 0..3（旧版语义） |
-| `fps_cap` | `10` | 发布帧率上限 fps（`<=0` 不限流）；只丢发布帧，采集帧率（`trig_fps=15`）不变 |
+| `fps_cap` | `10` | 发布帧率上限 fps（`<=0` 不限流）；只丢发布帧，采集帧率（远端权威配置已定 `trig_fps=10`）不变 |
 | `format` | `jpeg` | `jpeg`（硬件编码压缩，录包）/ `raw`（rgb8 直喂感知，带宽≈6MB/帧） |
 | `config_path` | 包内 `config/hb_j5dev.json` | SDK 端口表；不再依赖 CWD |
 | `stamp_offset_ns` | `0` | 时间戳常数补偿；`0` 时回退环境变量 `CAMERA_STAMP_OFFSET_NS`（标定工具 `camera_drive/tools/calib_camera_latency.py`） |
