@@ -56,7 +56,7 @@ fi
 echo "== libyuv 字节序守卫 =="
 UNAME_M="$(uname -m)"
 if [ "$UNAME_M" = "aarch64" ]; then
-    "$CXX" -std=c++17 -I"$DIR/sdk/inc/libyuv" \
+    "$CXX" -std=c++17 -I"$DIR/sdk/inc" \
         -o "$TMP/test_yuv" "$DIR/selftest/test_yuv_order.cpp" \
         -L"$DIR/sdk/lib" -lyuv -Wl,-rpath,"$DIR/sdk/lib" || FAIL=1
     if [ "$FAIL" -eq 0 ]; then

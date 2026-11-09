@@ -34,7 +34,13 @@ printf '%s\n' "$@" > "$FAKE_ROS2_OUT"
 EOF
 chmod +x "$TMP/ros2"
 thin_args() { # 其余参数为 tztek 的 param2..，输出 fake ros2 收到的实参（一行）
-    (cd "$WS/camera_drive" && PATH="$TMP:$PATH" FAKE_ROS2_OUT="$TMP/out" \
+    # 沙箱副本内运行：薄壳顶部厂商前奏（codec 拷贝 + sudo 拷库 + demo/init.sh）
+    # 会无条件先执行且全是相对路径操作，直接在真树跑会把 camera_drive/lib 污染
+    # （2026-11-09 实证：jp6 codec 变体覆盖 lib 根 .so，树清洁守卫在 selftest 首位
+    # 兜不住同轮后发的污染）；副本内相对路径全部自包含，前奏落空于沙箱。
+    rm -rf "$TMP/cam"
+    cp -r "$WS/camera_drive" "$TMP/cam"
+    (cd "$TMP/cam" && PATH="$TMP:$PATH" FAKE_ROS2_OUT="$TMP/out" \
         bash ./tztek_camera.sh ros2 "$@" >/dev/null 2>&1)
     tr '\n' ' ' < "$TMP/out" 2>/dev/null | sed 's/ $//'
 }
@@ -89,6 +95,13 @@ if [ -d /opt/ros/humble ]; then
     source /opt/ros/humble/setup.bash
     [ -f "$WS/install/setup.bash" ] && source "$WS/install/setup.bash"
     set -u
+    # 未安装 eqm5_camera 的环境（x64 开发机/未 build 的 checkout）垫最小假 ament
+    # prefix：C 节只断言 launch 结构，不验 SDK 路径存在性——camera.launch.py 的
+    # _sdk_ld_library_path 在描述生成期寻址包名，缺索引会 PackageNotFoundError
+    # （selftest 头注释口径 = 不依赖 ROS/colcon 安装态）
+    mkdir -p "$TMP/fake_prefix/share/ament_index/resource_index/packages"
+    : > "$TMP/fake_prefix/share/ament_index/resource_index/packages/eqm5_camera"
+    export AMENT_PREFIX_PATH="$TMP/fake_prefix${AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}"
     python3 - "$DIR" "$WS" <<'PYEOF' || FAIL=$((FAIL+1))
 import importlib.util
 import os
