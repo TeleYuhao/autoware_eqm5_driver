@@ -295,3 +295,95 @@ install ✓, 全栈 7.183Hz 为当前稳定态。agnocast 保留为文档化选�
 **传输终局三档**: DDS 默认 ~2.6Hz / **DDS 调优 7.18Hz(生产)** /
 agnocast 单链 7.91Hz(选项)。零拷贝问题的完整答案: 生产用调优 DDS,
 agnocast 留给传感独立场景。
+
+## 2026-11-07 v27 归因终局: "agnocast 全栈 -10%" 机理闭环 (用户质询触发)
+
+用户质询"回放环境没有真实大批量传输, 为什么零拷贝反而更慢"→ 三层钻取:
+
+**① 前提纠正 (实测)**: 回放环境输入侧单路 4.78 MB/条 × 49.63 MB/s,
+四路 ≈200 MB/s 正在过 DDS——回放数据量与实车同级, "回放没有大批量
+传输"不成立, 答案不在环境。
+
+**② 关键路径考古 (源码)**: v22 的 agnocast 改造实际只覆盖 bag→前处理
+4 条输入订阅 (AUTOWARE_CREATE_SUBSCRIPTION 宏切换)。而真正的帧率链
+preproc→concat→groundseg→centerpoint 两端都是 cuda_blackboard——
+v22 时 libcuda_blackboard.so 零 agnocast 符号 (nm -D 实证), 未带宏编译,
+输出发布从未走 agnocast。**该链在两种形态下都走 cuda_blackboard 同进程
+零拷贝** (negotiated 路径: 16 字节实例 ID + 注册表直取 GPU 指针,
+cuda_blackboard_subscriber.cpp:55-87)。= GPU 化改造早已拿走零拷贝收益,
+agnocast 在关键路径上无可赚, 反而新增: 输入桥 4.78MB×40/s 的 shm 拷贝 +
+线程跳转 (空云 213 vs 171, 时序偏移佐证) + heaphook 全进程挂钩。
+
+**③ 执行器洗冤 (同日双跑对照)**: 此前"cie 执行器拖慢感知 -10%"假设
+**证伪**——agnocast_env 的 use_multithread=true 仍解析为 CIE
+(线程-per-回调组, 实测 45 线程 vs mt 26), 用 container_*_override 新
+launch 通路 (OpaqueFunction, 两树同步: fork + launcher) 做同日 A|B:
+
+| 配置 (同日同 bag 同条件) | rect | concat | 地面分割 |
+|---|---|---|---|
+| A' mt + DDS (生产形态) | 4.90 | **7.998** | 7.518 |
+| B' CIE + DDS + 无heaphook | 4.905 | **8.000** | 7.765 |
+
+**执行器完全持平 (8.00 vs 8.00)**。其余裁决: 普通 component_container
+(纯单线程) 全栈塌到 ~1.4Hz (串行化数学: 每帧 ~140ms 工作求和), CIE 因
+线程-per-回调组模型免于此难; objects/聚类探针缺失为台架固有伪影 (无
+定位→无 map TF→lanelet 拦截; 融合关→无 yolox), 两形态一致。
+
+**拆分容器 6.21Hz 机理补全**: 拆分使 concat→感知跨进程, cuda_blackboard
+从 negotiated 16 字节路径跌落 compatible 全消息序列化路径
+(cuda_blackboard_subscriber.cpp 双路设计), 伪影级损失。B' 轮同款
+"instance id not in blackboard" 错误出现 1 次 = 同进程时序竞态样本。
+
+**修正后的结论**: v22 全栈 -10% = agnocast 输入桥开销 (主) + heaphook
+(次, 无 publisher 时为纯透传) —— 执行器无罪。L1 单链 +14% 存疑: 对照臂
+DDS 配置态存疑 (L1 台架脚本 CYCLONEDDS_URI= 清空), 且执行器因素已被
+排除, 该增益大概率是 "agnocast shm > 未调优 DDS" 而非 "agnocast > DDS",
+**降级为待复测**, 不再作为 agnocast 优势证据引用。
+
+**生产形态今日复核**: 默认参数即生产配置 (A' 轮), concat 8.0Hz, 地面
+分割 7.5Hz——票据记录的 7.18Hz 为当日基线, 波动带 7.1~8.0。
+agnocast 维持文档化选项; launch 通路 container_*_override/use_multithread
+默认值惰性, 生产行为不变。
+
+## 2026-11-08 附录: intra-process comms 运行时核验(用户质询)
+
+**配置层**: preproc 输入订阅(USE_AGNOCAST 未定义分支 use_intra_process_comm=Enable)
++ cuda_blackboard 发布器(publisher.cpp L37)/订阅器(subscriber.cpp L55)双侧
+IntraProcessSetting::Enable——全部开启。
+
+**运行时**(生产全栈 5 轮日志, v27a/v27b/v2/fin/ip):
+- centerpoint + cuda_scan_ground_segmentation_filter: **每轮协商成功**切上
+  实例ID零拷贝路径("negotiation type succeeded"/"negotiated message has
+  been received" INFO 各×2/轮)
+- concat: 每轮 1 拍启动回退("compatible callback was called" WARN_ONCE×1,
+  上游自注 "temporal measure") + 1 次 instance-id 查询未命中(ERROR×1)。
+  **实例ID能到达 concat 订阅器本身即证明其输入走协商通道**
+  (compatible 订阅者收不到实例ID); 稳态=零拷贝, 回退仅启动协商窗口一拍
+- /cuda 实例ID通道在 DDS 上不可见属设计(只投递给协商参与者), 外部 hz 探针
+  看不到≠未工作
+- 跨进程链路(bag→前处理×4、decompress 容器→感知、跨容器边界)无
+  intra-proc 可言, 设计如此
+
+**判定: 生产形态 intra-process 零拷贝主链路开启且经运行时证实。**
+
+## 2026-11-08 附录2: 空云率单路归因闭合(bag 离线分析, 免探针)
+
+timesync_report.py 对回放包 eqm5_20261104_160154 (594.3s) 的四路雷达帧数:
+- front 5467 帧 (9.20Hz) / rear 5435 帧 (9.15Hz)
+- right 4474 帧 (**7.53Hz**) / left 3225 帧 (**5.43Hz**) ← 源缺损
+- 各源戳 vs IMU excursion 最大 +390~480ms
+
+**判定**: 空云根因 = 录包本身丢帧(左/右雷达源帧率缺损 + 戳离群) × concat
+"四源齐达"同步语义——缺源时刻输出空云。空帧全程均匀分布(探针 100s 窗口
+86 个 ≈0.9/s)与源缺损的慢性特征吻合, 非启动瞬态、非栈缺陷。
+**实车源 10Hz 正常时该问题应消失, 出车批验证。探针 v3 放弃(写文件反复
+损坏, 收益不再值得)**。
+
+## 2026-11-08 附录3: 融合输出链路端到端 hz 达标(三连复现)
+
+use_camera_lidar_fusion:=true 全栈 ×3 轮:
+- rois0 (yolox): 6.05~6.39 Hz
+- clustering (融合激光输入): 7.09~7.62 Hz
+- **fused clusters (端到端输出): 6.67~7.09 Hz, 750~860 KB/s, 单帧 45~130KB**
+- 融合节点全程存活; 死因仅 vanjee×4 良性
+→ **融合链复活确认; 默认值翻转只欠一次独立台架/出车验证窗口**。

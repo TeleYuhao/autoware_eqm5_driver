@@ -51,6 +51,79 @@ source install/setup.bash
   构建类型默认空 = -O0，agnocast 回滚时漏带该参数导致 4 个生产包无优化
   运行，见 perf-headroom 票 11；重编后用 CMakeCache + `nm -D | grep
   agnocast` 双验证）
+
+## Autoware 整机栈（容器 `autoware-eqm5`）
+
+0.53.2 全 GPU 形态详见根 README「Autoware 整机栈」节与
+`.scratch/perf-headroom/issues/17-gpu-compute-full-utilization.md`。
+本节只列**改动代码时必须知道的规则与雷区**。
+
+### 树布局与两树同步规则
+
+- 容器内三棵树：`/home/autoware`（universe+launcher overlay）、
+  `/home/eqm5/description`（fork：整机入口 `eqm5_vehicle_launch` +
+  sensor_kit launch + **fork 版 `autoware_launch`**）、`/home/eqm5/driver`（本仓库）。
+  宿主对应 `/home/nvidia/autoware`、`/home/nvidia/autoware_eqm5/eqm5_description`、本仓库。
+- **fork 版 `autoware_launch` 覆盖 launcher 树同名包（运行时权威）**：
+  `pointcloud_container.launch.py` 等文件在两树各有一份，补丁必须两树同步打
+  （2026-11-07 实训：只改 launcher 树的 container 覆盖参数不生效，台架白跑）。
+  两处均 symlink-install，改源码即生效。
+- 入口 `autoware_eqm5.launch.xml` 已打通的实验旋钮：`use_multithread`、
+  `container_package_override` / `container_executable_override`（容器实现覆盖，
+  走 OpaqueFunction）、`container_prefix`（容器 gdb 前缀）、
+  `use_camera_lidar_fusion`（融合链，默认 false）。默认值即生产形态，勿动。
+
+### ⚠️ /lib OpenCV 4.8 污染（2026-11-08 roi_cluster_fusion 段错误根因）
+
+- `/lib`（= /usr/lib）里有一整套 **OpenCV 4.8.0**（2023-08 手拷入、无 dpkg
+  归属，厂商 SDK 捆绑运行时）。链接器搜索顺序 `/lib` 先于 multiarch 目录，
+  **colcon 构建任何用 OpenCV 的包都会静默链到 4.8**，而 ROS 侧库是系统
+  4.5d → 同进程双版本 cv 类型互传 → 堆破坏/段错误。
+- 处置（2026-11-08 完成，票 18）：4.8 的**头文件、CMake config、dev 符号
+  链接**三层全部隔离至 `/lib/cv48_dev_quarantine/`（include_48/、cmake_48/、
+  无版本名 .so ×15），**永久隔离勿恢复**；运行时 `.so.408`/`.so.4.8.0`
+  保留（`camera_drive` 的 `ros2_demo` 等厂商二进制依赖）。系统工具链已恢复
+  jammy 官方 4.5.4（`find_package(OpenCV)` → 4.5.4）。
+- 2026-11-08 已按此重编 32 个受污染包（清单
+  `/tmp/cv408_polluted.txt`，含 image_projection_based_fusion /
+  cuda_blackboard / tensorrt_yolox / TLR 全家），重编前须
+  `rm -rf build/<pkg>`（CMakeCache 缓存旧 OpenCV 路径 + 中止轮次损坏态）。
+- 审计命令（污染=0 为健康；**勿加 -type f**，symlink-install 下库全是软链，
+  加了会假阴性 0）：
+  `for f in $(find <install> -name "*.so"); do readelf -d "$f" 2>/dev/null | grep -q "libopencv_.*\.so\.408" && echo $f; done`
+
+### 传输与 DDS
+
+- 生产 = 调优 CycloneDDS（`/home/autoware/cyclonedds.xml`：FragmentSize
+  32kB + WhcHigh 8MB）。**任何回放/台架必须
+  `export CYCLONEDDS_URI=file:///home/autoware/cyclonedds.xml`**——清空回默认
+  配置会把 4.8MB×10Hz×4 路的多 MB 投递塌陷到 ~2.6Hz，且带 947ms 级
+  processing_time 毛刺（2026-11-07 定性：此前"concat 吞吐回归"全部是
+  此诊断伪影，票 17 v27）。
+- agnocast 零拷贝为文档化选项（入口 `use_agnocast` 一行），不切生产的归因
+  与执行器对照（CIE vs mt 8.00 vs 8.00 持平）见票 17 v27 节。
+  ENABLE_AGNOCAST=1 构建法已在票 17 固化；**cuda_blackboard 切勿带该宏重编**
+  （带宏会把输出发布跌落为 GPU→host 全消息拷贝路径）。
+
+### 台架纪律（宿主 /home/nvidia/ 脚本，容器内执行）
+
+- `bench_fullstack_053.sh`（全栈 240s 生产验证标准件）、
+  `l1_sensing_replay.sh`（单链计费）、`bench_ab_v27.sh`（同日 A/B 双跑）。
+- 清场 `pkill -f` 模式勿匹配自身脚本名（2026-11-07：脚本名含 "gdb" 被
+  `pkill -f "[g]db"` 自杀，首版融合台架 0 字节静默死）。
+- 话题探针必须排在 bag 窗口内（2026-11-08 实训：bw 探针插队把后续探针挤到
+  bag 结束后，全空读数误判为栈塌；探针按 bag 相对时刻排程，hz 探针最前）。
+- **复杂台架一律落成文件脚本再 `setsid bash` 执行，勿用内嵌 `bash -c`**：
+  内嵌时整段脚本文本在进程 cmdline 里，任何 pkill 模式都可能自匹配
+  （2026-11-07 两起静默自杀）。跨宿主/容器拷文件后 `md5sum` 双侧核对。
+- 台架验证脚本必须自证前提：启动前 `ros2 pkg prefix` 关键包可达；"节点存活"
+  判定要用启动后新建的 PID，勿用 pgrep（上一轮残留进程会误报 ALIVE）。
+- 归因分析优先用仓内现成工具（`timesync_report.py <bag>` 等），自写探针
+  是最后手段（2026-11-08：空云归因探针迭代三版未稳，离线分析一次闭合）。
+- 票据里"机理推断"须标注为假设，与实测结论分行；假设未经隔离实验不得
+  作为后续结论的证据链环节（2026-11-07 v27：cie 执行器假设曾被当作定论）。
+- 容器内可 gdb（ptrace 可用）；独立进程节点用 `gdb -p <pid>` attach 捕获
+  （`/tmp/bench_fusion_attach.sh` 模式），容器 launch 前缀罩不住独立节点。
 - 相机重编仅限 aarch64 车机：`cd camera_drive/demo && ./build.sh 4` → 产出 `demo/ros2_demo`；
   链接前必须先 source ROS 环境（GNU ld 靠 `LD_LIBRARY_PATH` 解析 `ament_index_cpp`
   等传递依赖，裸跑必 undefined reference 失败）
@@ -95,6 +168,22 @@ source install/setup.bash
 selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）。
 
 ## 已知坑
+
+- **回放台架 4× vanjee_ros_wrapper_node 启动即崩（exit -6）属良性**：无雷达
+  UDP 硬件所致，bag 直喂 `pointcloud_raw_ex` 不经驱动，不影响回放链路
+- **roi_cluster_fusion 段错误已修复（2026-11-08，票 18）**：根因 /lib
+  OpenCV 4.8 污染（三层：头文件/CMake config/dev 链接），32 包治理重编后
+  投影器初始化 ×3 成功、节点存活。融合链默认仍 false（一次出车只验一个
+  变更），输出链路台架确认后回 `use_camera_lidar_fusion:=true`。
+  **重编同类包时若失败报 `Could NOT find Threads`，先删该包 build/ 目录**
+  （中止轮次留下的损坏构建态，非依赖问题）
+- **Vanjee 760(前/后) ring 内点为方位角降序**，750(左/右)为升序——
+  ring_outlier_filter 游走算法曾只认升序导致前后雷达整云剔空（票 19，
+  补丁 upstream-0003）。**CPU 与 CUDA 两版均已修复**（CUDA 核
+  outlier_kernels.cu 同款补角），生产 CUDA 链已恢复四雷达
+  （拼接 33~36 万点/帧）。concat 匹配参数 window 0.15/timeout 0.45 为
+  回放值（collector 等最慢源限频至 ~4Hz），**实车授时后收紧回
+  0.05/0.2 恢复全速率**（两个 param.yaml 内有注释标注）
 
 - **INS 波特率两档并存**：预期 63B 帧@150Hz@115200，但既有参考链路按 230400
   部署；两档都做成了 launch 参数，以 `tools/capture_verify.py` 抓包实测为准。

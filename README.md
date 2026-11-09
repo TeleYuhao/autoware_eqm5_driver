@@ -294,6 +294,82 @@ Jetson 主机钟（由 INS GPS 步进授时）。全车时基继承关系、参�
 见 `docs/ins570d-授时与时基统一方案.md` §6；录包后一键 δ 报告：
 `python3 src/eqm5_ins570d/tools/timesync_report.py <录包目录>`。
 
+## Autoware 整机栈（0.53 全 GPU 形态，docker `autoware-eqm5`）
+
+2026-11 完成 0.51→0.53.2 迁移 + GPU 算力充分化（票据
+`.scratch/perf-headroom/issues/17-gpu-compute-full-utilization.md`）。
+当前生产形态一句话：**传感链 CUDA 5 节点 + 感知 CUDA（公共降采样/地面分割）
++ TRT centerpoint，共享多线程容器 + 调优 CycloneDDS**——回放全栈
+concat 7.1~8.0 Hz，全机 CPU 23.8%（12 核大量富余），GPU GR3D 均值 ~10%。
+
+### 树布局与覆盖顺序（改动前必读）
+
+容器 `autoware-eqm5` 内三棵源码树，`ros2 pkg prefix` 解析顺序为**后者覆盖前者**：
+
+| 容器内路径 | 内容 | 宿主路径 |
+|---|---|---|
+| `/home/autoware` | universe 0.53.2 + launcher（overlay 安装于 `install/`） | `/home/nvidia/autoware` |
+| `/home/eqm5/description` | **fork**：`eqm5_vehicle_launch`（整机入口）、`eqm5_sensor_kit_launch`（传感 launch）、**fork 版 `autoware_launch`（覆盖 launcher 树同名包，运行时权威）** | `/home/nvidia/autoware_eqm5/eqm5_description` |
+| `/home/eqm5/driver` | 本仓库安装 | `/home/nvidia/eqm5_driver/official_driver` |
+
+⚠️ `pointcloud_container.launch.py` 等 autoware_launch 文件在 fork 与 launcher
+**两棵树各有一份，fork 版是运行时权威**——补丁必须两树同步（均 symlink-install，
+改源码即生效，无需重编）。
+
+### 生产形态组成
+
+- 传感：`use_cuda_pipeline:=true`（默认）→ 4× `cuda_pointcloud_preprocessor`
+  + `cuda_concatenate_and_time_sync`，替代原 CPU 13 节点链；点云全程驻留 GPU
+  （cuda_blackboard 同进程指针直传）；空云率已归因录包丢帧（见已知问题节）
+- 感知：公共降采样 CUDA + 地面分割 CUDA（`use_cuda_ground_segmentation:=true`）
+  + centerpoint TRT（模型 v4.1，`data_path:=.../ml_models`）
+- 相机接线：camera_01/02/04 三相机 + `camera_info_fixed`（rect 流 ~10 Hz；
+  融合链 `use_camera_lidar_fusion` 当前 false，见下方已知问题）
+
+### 传输决策（票 17 v27 归因终局）
+
+**生产 = 调优 DDS**（`/home/autoware/cyclonedds.xml`：FragmentSize 32kB +
+WhcHigh 8MB）。⚠️ 默认 DDS 配置会把 4.8MB×10Hz×4 路的多 MB 投递塌陷到
+~2.6 Hz——任何台架/诊断务必 `export CYCLONEDDS_URI=file:///home/autoware/cyclonedds.xml`。
+
+agnocast 零拷贝为文档化选项（`use_agnocast` 入口一行切换，资产保留），
+不切生产的实测依据：关键链路 preproc→concat→groundseg→centerpoint 在两种
+形态下都已走 cuda_blackboard 同进程零拷贝，agnocast 仅覆盖 bag/驱动→前处理
+的输入跳，输入桥的 shm 拷贝反使全栈 -10%（执行器因素已排除：CIE vs mt
+同日对照 8.00 vs 8.00 Hz 持平）。
+
+### launch 旋钮速查（入口 `autoware_eqm5.launch.xml`）
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `use_cuda_pipeline` | true | 传感链 CUDA 5 节点 |
+| `use_cuda_ground_segmentation` | true | 地面分割 CUDA |
+| `use_camera_lidar_fusion` | false | 段错误已修复（2026-11-08 OpenCV 治理，票 18）；输出链路台架确认后回 true |
+| `use_agnocast` | 0（入口写死 value） | 零拷贝中间件，选项 |
+| `use_multithread` | true | 容器执行器（false=单线程，实验用） |
+| `container_package_override` / `container_executable_override` | 空 | 覆盖容器实现（A/B 对照用） |
+| `container_prefix` | 空 | 容器 gdb 前缀（崩溃定位用） |
+
+### 台架脚本（宿主 `/home/nvidia/`，容器内执行）
+
+- `bench_fullstack_053.sh` — 全栈 240s bag + 话题探针 + GR3D 统计（生产形态验证标准件）
+- `l1_sensing_replay.sh` — L1 传感单链计费台架
+- `bench_ab_v27.sh` — 同日同条件 A/B 双跑（执行器/传输对照）
+- 空云探针 `/tmp/empty_probe.py`（容器内）— concat 空帧归因（输入侧宽度+戳差）
+
+### 已知问题（2026-11-08 台架态）
+
+- `roi_cluster_fusion_node` 段错误**已修复**（根因 /lib OpenCV 4.8 污染，
+  32 包治理重编，票 18）；输出链路端到端已确认（融合输出 6.7~7.1Hz/
+  750~860KB/s 三连复现），默认翻转待出车窗口
+- bench 内 4× `vanjee_ros_wrapper_node` 启动即崩（无雷达硬件 UDP，回放不受影响，良性）
+- concat 前后雷达缺失已修复：根因 **ring_outlier_filter 只认 ring 内
+  方位角升序**，而 Vanjee 760（前/后）为降序输出——整云被判野点剔零
+  （票 19，补丁 upstream-0003）；CPU/CUDA 两版均已修复，生产 CUDA 链
+  已恢复四雷达（拼接 33~36 万点/帧）。concat 匹配参数当前为回放宽松值
+  （window 0.15/timeout 0.45，~4Hz），**实车授时后收紧 0.05/0.2**
+- 聚类/objects 话题在无定位（无 map TF）台架下被 lanelet 过滤器拦截，属台架伪影
+
 ## 录包
 
 ```bash

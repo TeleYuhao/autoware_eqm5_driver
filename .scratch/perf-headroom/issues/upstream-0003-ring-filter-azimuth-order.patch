@@ -1,0 +1,30 @@
+diff --git a/sensing/autoware_pointcloud_preprocessor/src/outlier_filter/ring_outlier_filter_node.cpp b/sensing/autoware_pointcloud_preprocessor/src/outlier_filter/ring_outlier_filter_node.cpp
+index 9194a973fc..9d046d86f8 100644
+--- a/sensing/autoware_pointcloud_preprocessor/src/outlier_filter/ring_outlier_filter_node.cpp
++++ b/sensing/autoware_pointcloud_preprocessor/src/outlier_filter/ring_outlier_filter_node.cpp
+@@ -145,6 +145,10 @@ void RingOutlierFilterComponent::faster_filter(
+         *reinterpret_cast<const float *>(&input->data[next_data_idx + input_azimuth_offset]);
+       float azimuth_diff = next_azimuth - current_azimuth;
+       azimuth_diff = azimuth_diff < 0.f ? azimuth_diff + 2 * M_PI : azimuth_diff;
++      // EQM5 patch 2026-11-08: 兼容 ring 内方位角递减序的雷达 (Vanjee 760 前后
++      // 雷达为降序输出)。原实现假定递增序: 降序相邻差 wrap 后 ≈ 2π, 每对相邻
++      // 点都触发断段, 单点段全部判野点 → 整云剔空。取补角后双向序均成立。
++      azimuth_diff = azimuth_diff > M_PI ? 2 * M_PI - azimuth_diff : azimuth_diff;
+ 
+       const float & current_distance =
+         *reinterpret_cast<const float *>(&input->data[current_data_idx + input_distance_offset]);
+diff --git a/sensing/autoware_cuda_pointcloud_preprocessor/src/cuda_pointcloud_preprocessor/outlier_kernels.cu b/sensing/autoware_cuda_pointcloud_preprocessor/src/cuda_pointcloud_preprocessor/outlier_kernels.cu
+index 1dbcc2f85e..4349013474 100644
+--- a/sensing/autoware_cuda_pointcloud_preprocessor/src/cuda_pointcloud_preprocessor/outlier_kernels.cu
++++ b/sensing/autoware_cuda_pointcloud_preprocessor/src/cuda_pointcloud_preprocessor/outlier_kernels.cu
+@@ -52,6 +52,10 @@ __global__ void ringOutlierFilterKernel(
+     // Find biggest walk that passes through i
+     float azimuth_diff = right_point.azimuth - left_point.azimuth;
+     azimuth_diff = azimuth_diff < 0.f ? azimuth_diff + 2 * M_PI : azimuth_diff;
++    // EQM5 patch 2026-11-08: 兼容 ring 内方位角递减序的雷达 (Vanjee 760 前后
++    // 雷达为降序输出)。降序相邻差 wrap 后 ≈ 2π, 每对相邻点都断段, 单点段全部
++    // 判野点 → 整云剔空。取补角后双向序均成立 (与 CPU 版 ring_outlier 同修)。
++    azimuth_diff = azimuth_diff > M_PI ? 2 * M_PI - azimuth_diff : azimuth_diff;
+ 
+     if (
+       max(left_point.distance, right_point.distance) <

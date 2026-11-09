@@ -97,3 +97,91 @@ cp /home/nvidia/autoware/cyclonedds.xml.bak-20261106 /home/nvidia/autoware/cyclo
 生产合并后 cyclonedds.xml 本尊端到端验证：13 传感节点全载、0 错误行、
 concatenated 7.45Hz 流动（与台架基线/变体范围一致）、容器 ~0.97 核处理中。
 **出车放行**。产物 l1_produri_20261106_070259/。
+
+---
+
+# 出车执行卡 v2（2026-11-08，0.53 全 GPU 生产态首次实车）
+
+## 与上次的差异（本次验证点）
+
+1. **0.53.2 全 GPU 栈**（CUDA 传感 5 节点+感知 CUDA+TRT）首次实车
+2. **四雷达真实贡献**（票 19 ring 修复后，concat ~36 万点/帧 vs 修复前 ~6.4 万）——
+   实测真实路况负载/温度下的 concat 波动带（台架 6.7~8.3Hz）
+3. **TLR 首次随整机启动**（票 20 接线补全）——确认实车内存预算
+4. concat 匹配宽松参数（window 0.15/timeout 0.45）保持不动——四源健康时
+   不损失速率，回场按实测源间差收紧（yaml 注释已标）
+5. 融合链（roi_cluster_fusion）**保持 false**——一次出车只验一个变更，
+   融合翻转留下个窗口
+6. 空云预期基本消失（归因=录包丢帧，实车源 10Hz 健康）
+
+## 出发前（办公室，10 分钟门禁）
+
+```bash
+# ① 磁盘与内存门禁
+df -h /home/nvidia | tail -1          # NVMe 需 >200GB 空闲(录包 0.5TB/h)
+free -g                               # available >30GB
+docker start autoware-eqm5            # 容器若未起
+
+# ② 栈冒烟(容器内, 无 rviz, 不动传感器——用最近 bag 快速自检)
+docker exec autoware-eqm5 bash /tmp/bench_fullstack_053.sh
+#   门禁: 装载异常=0, concat ≥7Hz, 死因仅 vanjee×4
+
+# ③ 回滚预案确认
+#    栈异常 → 重启时加 use_cuda_pipeline:=false (CPU 链, 今日已验四雷达)
+#    DDS 异常 → cyclonedds.xml 有 .bak-20261106 (勿用, 调优版才是生产;
+#    真回退 = 移除 CYCLONEDDS_URI 引用, 但会塌到 2.6Hz, 仅保命用)
+```
+
+## 现场启动顺序（安全员在位）
+
+```bash
+sudo -v                                    # 缓存凭据(相机脚本用)
+bash start_all_sensors.sh                  # ① 传感器: INS 先起, 授时门控放行其余
+ls -la sensor_logs/tegra_*.log | tail -1   # tegrastats 自动采集在增长
+
+# ② 全栈(容器内, 无 rviz, 真实传感器替代 bag):
+docker exec autoware-eqm5 bash -c 'setsid bash -c "
+set +u; source /opt/ros/humble/setup.bash
+source /home/autoware/install/setup.bash
+source /home/eqm5/description/install/setup.bash
+source /home/eqm5/driver/install/setup.bash; set -u
+export CYCLONEDDS_URI=file:///home/autoware/cyclonedds.xml
+ros2 launch eqm5_vehicle_launch autoware_eqm5.launch.xml \
+  launch_localization:=false rviz:=false \
+  map_path:=/home/eqm5/map/nav_map_v1 data_path:=/home/aw/autoware_data/ml_models" \
+  > /tmp/vehicle_stack.log 2>&1 & disown'
+
+# ③ 启动门禁(30s 后):
+grep -c "Loaded node" /tmp/vehicle_stack.log   # 预期 ~24
+grep -c "constructor threw" /tmp/vehicle_stack.log  # 必须 0(全开形态内存看票20)
+free -g                                        # available >20GB
+# 远端笔记本: Foxglove → ws://192.168.31.202:8765 看实时
+```
+
+## 行驶中（20-30 分钟正常道路，安全员全程在位）
+
+- tegrastats 全程自动（sensor_logs/）
+- 远端 Foxglove 盯: concat/地面分割/rois0 hz、/perception/.../traffic_signals
+- ⚠️ AGENTS.md 安全红线: 节点启动即"愿意自动"(看门狗 500ms 把关);
+  进出自动模式=瞬时按钮; 接管=踩刹车/CDS1 通道/Cancel
+- 遇栈异常: 先 `docker exec autoware-eqm5 pkill -f "[r]os2 "` 停栈,
+  不影响传感器; 需要时 use_cuda_pipeline:=false 重启
+
+## 停车顺带项（同上次的 10Hz/授时复测）
+
+```bash
+sudo tztek_camera.sh init                # 10Hz 触发
+sudo tztek-jetson-tool-camera-no-show 0 1920 1080   # 应 10.00 fps
+grep -c "constructor threw" /tmp/vehicle_stack.log  # 行驶后复检=0
+free -g && docker stats autoware-eqm5 --no-stream   # 内存峰值记录
+```
+
+## 回场后
+
+```bash
+# 录包已由 start_all_sensors 流程覆盖; 回收:
+python3 src/eqm5_ins570d/tools/timesync_report.py <最新bag目录>   # 源间戳差
+# → 若 <30ms: 收紧 concat 参数(yaml 两处 0.15/0.45→0.05/0.2)
+# analyze_trip.py 流程分析 tegrastats → concat 波动带定版(票17)
+# TLR 内存结论回填票 20
+```
