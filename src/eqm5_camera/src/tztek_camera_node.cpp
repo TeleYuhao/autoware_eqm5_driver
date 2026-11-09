@@ -17,6 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -335,6 +336,25 @@ public:
       cams_.emplace_back(std::make_shared<CCameraMgr>(
         shared_from_this(), pipeid, static_cast<int>(video), static_cast<int>(width),
         static_cast<int>(height), static_cast<int>(fps), static_cast<int>(format), cam_idx, cfg_));
+    }
+
+    // 先建采集/发布句柄再 Start：Init 里 creatHandle 会 new CV4l2Cam（打开
+    // /dev/videoN 与 V4L2 缓冲），漏掉它则 m_pCameraBase 为 nullptr，Start 直接
+    // NULL 解引用段错误（2026-11-09 车机首跑实证；x64 门控跳过节点构建故此前未暴露）
+    cams_.erase(
+      std::remove_if(
+        cams_.begin(), cams_.end(),
+        [this](const std::shared_ptr<CCameraMgr> & cam) {
+          if (cam->Init()) {
+            return false;
+          }
+          RCLCPP_ERROR(get_logger(), "相机 Init 失败, 跳过该路");
+          return true;
+        }),
+      cams_.end());
+    if (cams_.empty()) {
+      RCLCPP_ERROR(get_logger(), "无相机初始化成功");
+      return false;
     }
 
     for (auto & cam : cams_) {

@@ -84,12 +84,23 @@ target_include_directories(tztek_camera_node PRIVATE
 target_compile_definitions(tztek_camera_node PRIVATE TZTEK_V4L2_DMA)
 target_compile_options(tztek_camera_node PRIVATE -Wall -Wextra)
 
+# Jetson NvBuf 多媒体库：TZTEK 宿主系统在 .../tegra/，clean JetPack 容器镜像
+# （autoware-dev:clean-jp62）在 .../nvidia/（ADR-0002 容器化），两处候选都找
+find_library(NVBUFSURFACE_LIB nvbufsurface
+  PATHS /usr/lib/aarch64-linux-gnu/tegra /usr/lib/aarch64-linux-gnu/nvidia)
+find_library(NVBUFSURFTRANSFORM_LIB nvbufsurftransform
+  PATHS /usr/lib/aarch64-linux-gnu/tegra /usr/lib/aarch64-linux-gnu/nvidia)
+if(NOT NVBUFSURFACE_LIB OR NOT NVBUFSURFTRANSFORM_LIB)
+  message(FATAL_ERROR "未找到 Jetson NvBuf 库（tegra/ 与 nvidia/ 目录均无, JetPack 多媒体层缺失?）")
+endif()
+
 target_link_libraries(tztek_camera_node
   "${SDK_DIR}/lib/libgeaccam.so"
   "${SDK_DIR}/lib/libyuv.so"
   "${JPEGENC_LIB}"
   -lpthread -ldl -lrt -lm
-  -L/usr/lib/aarch64-linux-gnu/tegra -lnvbufsurface -lnvbufsurftransform
+  "${NVBUFSURFACE_LIB}"
+  "${NVBUFSURFTRANSFORM_LIB}"
 )
 ament_target_dependencies(tztek_camera_node rclcpp sensor_msgs ament_index_cpp)
 if(EQM5_AGNOCAST)
