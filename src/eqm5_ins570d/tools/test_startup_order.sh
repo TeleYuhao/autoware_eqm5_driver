@@ -7,7 +7,9 @@
 #   1. 全启: INS 最先启动 → 授时门放行(reason=converged/skip/timeout) → 其余组件
 #   2. 全启默认下发 sync_host_clock:=true (INS_SYNC_HOST_CLOCK=1)
 #   3. 单独启动 ins: 不做授时编排(无门、不下发 sync_host_clock) —— 行为不变
-# 覆盖两个脚本: start_all_sensors_terminals.sh(日常用) 与 start_all_sensors.sh(SSH 用)。
+# 覆盖 start_all_sensors_terminals.sh(日常用)。start_all_sensors.sh 已随 ADR-0001 退役,
+# SSH 场景编排由 eqm5_all.launch.py 承接, 其门后接线由 src/eqm5_camera/selftest/
+# test_integration.sh C 节静态断言（INS+门2进程/OnProcessExit/门后4 include）。
 #
 # 用法: bash test_startup_order.sh     依赖本机 /opt/ros/humble (仅 source, 不起节点)
 # 退出码 0 = 全部通过
@@ -38,7 +40,7 @@ kill_stubs() { # 杀掉桩记录的所有 PID(桩以 exec sleep 收尾, PID 稳�
             | xargs -r kill -9 2>/dev/null
         [ "$i" = 2 ] || sleep 0.5
     done
-    rm -f "$SB"/p/sensor_logs/*.pid
+    rm -f "$SB"/*/sensor_logs/*.pid
     return 0
 }
 
@@ -52,14 +54,22 @@ make_stub() { # $1=路径 其后为桩体(读 stdin)
 make_stubs() { # $1=沙箱根
     local bin="$1/bin"
     mkdir -p "$bin"
+    # ros2 桩用导出函数而非 PATH 文件: 标签 bash -c 里会先 source ROS setup.bash,
+    # 其 env hook 把 /opt/ros/humble/bin 前插 PATH, 文件桩会被真 ros2 遮蔽
+    # (2026-11-09 实证, 曾致本组用例假绿); bash 导出函数优先于 PATH, source 后依然命中。
+    ros2() {
+        echo "PID:$$: ros2 $*" >> "${SANDBOX_STUB_LOG:?}"
+        if [ "${1:-}" = launch ] && [ "${2:-}" = eqm5_ins570d ] && [ "${INS_STUB_MODE:-}" = converged ]; then
+            sleep 1
+            echo '[INFO] [1760000000.000] [ins570d_node]: link: 120.0 fps (63B=0 88B=600 total=600) xor_fail=0 buffered=0 gps_stamp_fallback=0 gps_host_offset=+8.0ms sync_steps=0'
+            echo '[INFO] [1760000005.000] [ins570d_node]: link: 121.0 fps (63B=0 88B=605 total=605) xor_fail=0 buffered=0 gps_stamp_fallback=0 gps_host_offset=+8.1ms sync_steps=0'
+        fi
+        sleep 30
+    }
+    export -f ros2
     make_stub "$bin/ros2" <<'EOF'
-# 沙箱 ros2 桩: 记录调用; ins launch 按 INS_STUB_MODE 输出假链路统计(stdout → ins.log)
+# 文件桩兜底(非 bash -c 的直接调用); bash -c 场景由导出函数桩接住
 echo "PID:$$: ros2 $*" >> "${SANDBOX_STUB_LOG:?}"
-if [ "${1:-}" = launch ] && [ "${2:-}" = eqm5_ins570d ] && [ "${INS_STUB_MODE:-}" = converged ]; then
-    sleep 1
-    echo '[INFO] [1760000000.000] [ins570d_node]: link: 120.0 fps (63B=0 88B=600 total=600) xor_fail=0 buffered=0 gps_stamp_fallback=0 gps_host_offset=+8.0ms sync_steps=0'
-    echo '[INFO] [1760000005.000] [ins570d_node]: link: 121.0 fps (63B=0 88B=605 total=605) xor_fail=0 buffered=0 gps_stamp_fallback=0 gps_host_offset=+8.1ms sync_steps=0'
-fi
 exec sleep 30
 EOF
     make_stub "$bin/sudo" <<'EOF'
@@ -131,14 +141,24 @@ assert_order() { # $1=out.log $2=INS标记 $3=reason $4=其余组件标记
     fi
 }
 
-assert_all_started() { # $1=stub日志
-    local n=0
-    grep -q 'ros2 launch eqm5_ins570d' "$1" && n=$((n+1))
-    grep -q 'TZTEK_CAMERA' "$1" && n=$((n+1))
-    grep -q 'ros2 launch nebula_vanjee' "$1" && n=$((n+1))
-    grep -q 'ros2 launch pe_ars408_ros' "$1" && n=$((n+1))
-    grep -q 'ros2 launch can_board_driver' "$1" && n=$((n+1))
-    [ "$n" -eq 5 ] && ok "$1: 5 组件全部启动" || bad "$1: 仅 $n/5 组件启动"
+assert_all_started() { # $1=stub日志（锚定 PID 行, 防 TERMINAL: 行命令文本的子串假绿）
+    local n=0 missing=""
+    grep -q '^PID:[0-9]*: ros2 launch eqm5_ins570d' "$1" && n=$((n+1)) || missing="$missing INS"
+    grep -q '^PID:[0-9]*: TZTEK_CAMERA' "$1" && n=$((n+1)) || missing="$missing 相机"
+    grep -q '^PID:[0-9]*: ros2 launch nebula_vanjee' "$1" && n=$((n+1)) || missing="$missing lidar"
+    grep -q '^PID:[0-9]*: ros2 launch pe_ars408_ros' "$1" && n=$((n+1)) || missing="$missing radar"
+    grep -q '^PID:[0-9]*: ros2 launch can_board_driver' "$1" && n=$((n+1)) || missing="$missing CAN"
+    [ "$n" -eq 5 ] && ok "$1: 5 组件全部启动" || bad "$1: 仅 $n/5 组件启动, 缺:$missing"
+}
+
+wait_all_started() { # $1=stub日志——标签错峰 1s 打开且各自要先 source ROS(~1s)才触发桩,
+    # 断言前必须轮询等最后一个(CAN)的 PID 行就绪, 否则 Race 假失败
+    local i
+    for i in $(seq 1 50); do
+        grep -q '^PID:[0-9]*: ros2 launch can_board_driver' "$1" 2>/dev/null && return 0
+        sleep 0.3
+    done
+    return 1
 }
 
 first_launch_is_ins() { # $1=stub日志
@@ -148,15 +168,16 @@ first_launch_is_ins() { # $1=stub日志
 }
 
 # ------------------------------------------------------------ 用例
-echo "== 用例组 A: start_all_sensors_terminals.sh (日常使用) =="
+echo "== 用例组 A: start_all_sensors_terminals.sh (日常使用; SSH 编排见 ADR-0001 launch) =="
 T="$SB/t"; setup_sandbox "$T" start_all_sensors_terminals.sh
 
 # A1 收敛放行: INS 桩输出收敛统计 → 门 converged → 其余标签才开
 : >"$STUBLOG"
 INS_STUB_MODE=converged run_in "$T" start_all_sensors_terminals.sh
 assert_order "$T/out.log" '打开窗口: EQM5-1组合导航INS' 'reason=converged' '打开标签页: EQM5-2相机'
+wait_all_started "$STUBLOG" || true
 assert_all_started "$STUBLOG"; first_launch_is_ins "$STUBLOG"
-grep -q 'sync_host_clock:=true' "$STUBLOG" && ok "A1: 全启下发 sync_host_clock:=true" || bad "A1: 未下发 sync_host_clock"
+grep -q '^PID:[0-9]*: ros2 launch.*sync_host_clock:=true' "$STUBLOG" && ok "A1: 全启下发 sync_host_clock:=true" || bad "A1: 未下发 sync_host_clock"
 kill_stubs
 
 # A2 跳过开关: TIMESYNC_GATE=skip → 不等待, 直接放行
@@ -165,6 +186,7 @@ t0=$SECONDS
 TIMESYNC_GATE=skip run_in "$T" start_all_sensors_terminals.sh
 elapsed=$((SECONDS - t0))
 assert_order "$T/out.log" '打开窗口: EQM5-1组合导航INS' 'reason=skip' '打开标签页: EQM5-2相机'
+wait_all_started "$STUBLOG" || true
 assert_all_started "$STUBLOG"
 [ "$elapsed" -lt 25 ] && ok "A2: skip 不等待 (${elapsed}s)" || bad "A2: skip 耗时异常 ${elapsed}s"
 kill_stubs
@@ -174,6 +196,7 @@ kill_stubs
 INS_STUB_MODE=quiet TIMESYNC_GATE_TIMEOUT_S=2 run_in "$T" start_all_sensors_terminals.sh
 assert_order "$T/out.log" '打开窗口: EQM5-1组合导航INS' 'reason=timeout' '打开标签页: EQM5-2相机'
 grep -q '告警放行' "$T/out.log" && ok "A3: 超时告警文案存在" || bad "A3: 缺超时告警"
+wait_all_started "$STUBLOG" || true
 assert_all_started "$STUBLOG"
 kill_stubs
 
@@ -182,24 +205,6 @@ kill_stubs
 INS_STUB_MODE=quiet run_in "$T" start_all_sensors_terminals.sh ins
 if grep -q '授时门' "$T/out.log"; then bad "A4: 单独启动不应走授时门"; else ok "A4: 单独启动 ins 不走授时门"; fi
 if grep -q 'sync_host_clock' "$STUBLOG"; then bad "A4: 单独启动不应下发 sync_host_clock"; else ok "A4: 单独启动 ins 不下发 sync_host_clock"; fi
-kill_stubs
-
-echo "== 用例组 B: start_all_sensors.sh (SSH 场景, 同编排) =="
-P="$SB/p"; setup_sandbox "$P" start_all_sensors.sh
-
-# B1 收敛放行 + 顺序
-: >"$STUBLOG"
-INS_STUB_MODE=converged run_in "$P" start_all_sensors.sh
-assert_order "$P/out.log" '启动 INS570D' 'reason=converged' '启动相机'
-assert_all_started "$STUBLOG"; first_launch_is_ins "$STUBLOG"
-grep -q 'sync_host_clock:=true' "$STUBLOG" && ok "B1: 全启下发 sync_host_clock:=true" || bad "B1: 未下发 sync_host_clock"
-kill_stubs
-
-# B2 单独启动 ins: 行为不变
-: >"$STUBLOG"
-INS_STUB_MODE=quiet run_in "$P" start_all_sensors.sh ins
-if grep -q '授时门' "$P/out.log"; then bad "B2: 单独启动不应走授时门"; else ok "B2: 单独启动 ins 不走授时门"; fi
-if grep -q 'sync_host_clock' "$STUBLOG"; then bad "B2: 单独启动不应下发 sync_host_clock"; else ok "B2: 单独启动 ins 不下发 sync_host_clock"; fi
 kill_stubs
 
 echo "----------------------------------------"

@@ -7,8 +7,8 @@
       ros2 launch eqm5_sensors_bringup sensors_all.launch.xml sync_host_clock:=true
 
   不含(有意为之):
-  - 相机: TZTEK GMSL 厂商 SDK(非 ROS 包,sudo 初始化/解码库拷贝),宿主机
-    `start_all_sensors.sh camera` 单独挂起;
+  - 相机: 已迁标准包 src/eqm5_camera（ADR-0001）,单独
+    `ros2 launch eqm5_camera camera.launch.py` 挂起;
   - 底盘 CAN / vehicle_interface: 执行器桥接层仅限 M3 授权流程
     (eqm5_vehicle_interface/launch/vehicle_interface.launch.xml,rx_only 默认 true;
     注意 can_board_driver.launch.py 自身 rx_only 默认 false,勿裸起)。

@@ -210,8 +210,10 @@ store_params() {
 store_params "$@"
 
 # ROS2 分支提前分发：发布已迁移为标准包 src/eqm5_camera（ADR-0001），
-# SDK 库由 launch 注入 LD_LIBRARY_PATH、设备权限由 setup_env.sh 一次性安装，
-# 不需要本脚本前奏的 codec 拷贝 / sudo / init.sh
+# SDK 库由 launch 注入 LD_LIBRARY_PATH、设备权限由 setup_env.sh 一次性安装。
+# 注意：本脚本顶部前奏（codec 拷贝 + sudo 拷库 /usr/lib + demo/init.sh）在本分发前
+# 无条件执行，ros2 分支并不跳过它（与旧 ros2_demo 时代行为一致，疑似硬件必需）；
+# 若确认非必需可把本分发块上移到前奏之前，属行为变更，上车验证后再做
 if [ "$param1" = "ros2" ]; then
     ros2_func
     exit $?

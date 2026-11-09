@@ -21,7 +21,7 @@
 #   - 每个标签实时滚动该驱动的输出, 崩溃后显示退出码, 回车关闭该标签
 #   - 相机标签内可直接交互输入 sudo 密码
 #   - 关闭整个窗口 = 停止全部驱动
-#   - 依赖 gnome-terminal(xfce4/mate 终端自动退化为多窗口); SSH 场景用 start_all_sensors.sh
+#   - 依赖 gnome-terminal(xfce4/mate 终端自动退化为多窗口); SSH 场景用 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py (ADR-0001)
 #
 # 可用环境变量(均可不设):
 #   CAMERA_MASK=223        相机掩码, 223 = 全部7路(端口{0,1,2,3,4,6,7}, 5号槽空)
@@ -65,7 +65,7 @@ if [ -z "${DISPLAY:-}" ]; then
     xsocket="$(ls /tmp/.X11-unix/X* 2>/dev/null | head -1)"
     [ -n "$xsocket" ] && export DISPLAY=":${xsocket##*/X}"
 fi
-[ -n "${DISPLAY:-}" ] || die "未检测到 X 桌面(无 DISPLAY), 请在车机桌面运行本脚本, 或改用 start_all_sensors.sh"
+[ -n "${DISPLAY:-}" ] || die "未检测到 X 桌面(无 DISPLAY), 请在车机桌面运行本脚本, 或改用 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py (ADR-0001)"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
 
 # 各组件 ROS 环境(相机不依赖 ROS, 无需 source)
