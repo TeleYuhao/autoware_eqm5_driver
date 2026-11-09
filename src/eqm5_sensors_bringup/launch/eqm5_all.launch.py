@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""
+EQM5 全传感器一键启动（start_all_sensors.sh 的 ros2 launch 替代，见 ADR-0001）。
+
+编排与旧脚本一致（无参数全启口径）：
+  1. INS 最先启动（sync_host_clock:=true，把主机钟步进校到 GPS），
+     输出 tee 到 ins_log 供授时门监看；
+  2. 授时门（timesync_gate.sh）等待步进/收敛放行，超时告警放行不阻塞出车；
+  3. 门放行后启动 camera / lidar / radar / can，其余传感器不跨越时钟步进。
+
+回滚旧启动行为（不等门、不下发步进）：
+  ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_sync_host_clock:=false gate_timeout_s:=0
+
+与同包 sensors_all.launch.xml 的分工（防双入口漂移）：
+  - 本文件 = 完整外场编排（start_all_sensors.sh 等价）：含相机 + 底盘 CAN；
+  - sensors_all.launch.xml = 传感采集/录包场景：不含相机/CAN/授时门，且
+    与 Autoware 栈互斥（栈内 launch_sensing_driver 已自带 LiDAR 驱动，勿双开）。
+
+CAN 安全提示（承接旧脚本口径）：can_board_driver 自身 rx_only 默认 false，
+节点启动即"愿意自动"，实车必须有安全员在位（见 AGENTS.md ⚠️安全节）；
+M3 授权流程请走 vehicle_interface.launch.xml，勿只靠本编排。
+
+前置条件：
+  - 已 source /opt/ros/humble/setup.bash 与工作空间 install/setup.bash；
+  - can0 已配置 UP（500kbit/s，sudo ip link ...——旧脚本代做的 sudo 拉起不再有）；
+  - 相机设备权限已用 src/eqm5_camera/scripts/setup_env.sh 装好。
+日志：组件输出进 launch 统一日志（~/.ros/log），INS 另有 ins_log 一份；
+vehicle_interface 不在此编排（Autoware 侧权威入口 eqm5_vehicle_launch，见 AGENTS.md）。
+"""
+import os
+
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
+
+from launch import LaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument,
+    ExecuteProcess,
+    IncludeLaunchDescription,
+    RegisterEventHandler,
+)
+from launch.event_handlers import OnProcessExit
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch_ros.substitutions import FindPackageShare
+
+
+def _include(pkg, launch_file, arguments=None):
+    return IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution([FindPackageShare(pkg), 'launch', launch_file])),
+        launch_arguments=(arguments or {}).items(),
+    )
+
+
+def generate_launch_description():
+    try:
+        gate_script = os.path.join(
+            get_package_share_directory('eqm5_ins570d'), 'tools', 'timesync_gate.sh')
+    except PackageNotFoundError:
+        gate_script = 'timesync_gate.sh'  # 占位：包未装时描述仍可生成，执行到门会报找不到命令
+
+    declarations = [
+        DeclareLaunchArgument('ins_port', default_value='/dev/ttysWK1'),
+        DeclareLaunchArgument('ins_baud', default_value='115200'),
+        DeclareLaunchArgument('ins_sync_host_clock', default_value='true',
+                              description='true=下发 sync_host_clock 步进校主机钟（旧 INS_SYNC_HOST_CLOCK=1）'),
+        DeclareLaunchArgument('gate_timeout_s', default_value='60',
+                              description='授时门超时秒数（0=立即放行，等效旧 TIMESYNC_GATE=skip）'),
+        DeclareLaunchArgument('gate_threshold_ms', default_value='200'),
+        DeclareLaunchArgument('ins_log', default_value='/tmp/eqm5_ins.log',
+                              description='INS 输出 tee 目标，授时门监看此文件'),
+        DeclareLaunchArgument('camera_mask', default_value='223'),
+        DeclareLaunchArgument('camera_fps_cap', default_value='10'),
+        DeclareLaunchArgument('camera_format', default_value='jpeg'),
+        DeclareLaunchArgument('can_mode', default_value='0',
+                              description='底盘模式：0 自动驾驶 / 1 纵向标定 / 2 横向标定'),
+    ]
+
+    # INS 经 bash | tee 落一份稳定路径日志：授时门按文件监看步进/收敛行（旧 sensor_logs/ins.log 的等价物）
+    ins = ExecuteProcess(
+        cmd=['bash', '-lc',
+             ['ros2 launch eqm5_ins570d ins570d.launch.py'
+              ' serial_port:=', LaunchConfiguration('ins_port'),
+              ' baudrate:=', LaunchConfiguration('ins_baud'),
+              ' sync_host_clock:=', LaunchConfiguration('ins_sync_host_clock'),
+              ' 2>&1 | tee ', LaunchConfiguration('ins_log')]],
+        output='screen',
+    )
+
+    gate = ExecuteProcess(
+        cmd=[gate_script,
+             LaunchConfiguration('ins_log'),
+             LaunchConfiguration('gate_timeout_s'),
+             LaunchConfiguration('gate_threshold_ms')],
+        output='screen',
+    )
+
+    sensors = [
+        _include('eqm5_camera', 'camera.launch.py', {
+            'mask': LaunchConfiguration('camera_mask'),
+            'fps_cap': LaunchConfiguration('camera_fps_cap'),
+            'format': LaunchConfiguration('camera_format'),
+            'wait_gate': 'false',  # 门已在本层等过，组件直接起
+        }),
+        _include('nebula_vanjee', 'vanjee_eqm5_all.launch.xml'),
+        _include('pe_ars408_ros', 'ars408.launch.py'),
+        _include('can_board_driver', 'can_board_driver.launch.py', {
+            'control_mode': LaunchConfiguration('can_mode'),
+        }),
+    ]
+
+    return LaunchDescription(
+        declarations +
+        [ins, gate, RegisterEventHandler(OnProcessExit(target_action=gate, on_exit=sensors))]
+    )

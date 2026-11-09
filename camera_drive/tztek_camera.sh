@@ -112,35 +112,20 @@ function cicd_jpg_func
 
 function ros2_func
 {
-    #修改设备节点权限
-    sudo chmod 777 /dev/ttyTHS*
-    sudo chmod 777 /dev/ttysWK*
-    sudo chmod 777 /sys/class/tz_gpio/camera_*/value
-    sleep 5
-    #修改设备节点权限
-    sudo chown -R nvidia:nvidia /dev/ttyTHS*
-    sudo chown -R nvidia:nvidia /dev/ttysWK*
-
-    # 检查是否存在 /dev/gmslvideo 设备节点
-    if ls /dev/gmslcam* 1>/dev/null 2>&1; then
-        echo "检测到 /dev/gmslcam 设备节点，修改 /dev/video* 和 /dev/gmslcam* 的权限"
-        sudo chown -R nvidia:nvidia /dev/video*
-        sudo chmod 777 /dev/video*
-        sudo chown -R nvidia:nvidia /dev/gmslcam*
-        sudo chmod 777 /dev/gmslcam*
-    else
-        echo "未检测到 /dev/gmslcam 设备节点，修改 /dev/video* 的权限"
-        sudo chown -R nvidia:nvidia /dev/video*
-        sudo chmod 777 /dev/video*
+    # ROS2 发布已迁移至标准功能包 src/eqm5_camera（见 docs/adr/0001-*.md）；
+    # 本分支降级为薄壳，旧参数 <相机掩码> [发布帧率上限] [raw|jpeg] 原样映射为 launch 参数。
+    # 设备权限由 src/eqm5_camera/scripts/setup_env.sh 一次性安装（udev+systemd），不再在此 sudo。
+    if ls /dev/video* >/dev/null 2>&1 && ! [ -w "$(ls /dev/video* | head -n 1)" ]; then
+        echo "WARN: /dev/video* 对当前用户不可写，请先执行: sudo bash src/eqm5_camera/scripts/setup_env.sh"
     fi
-
-    echo "ros2发布,需安装ros2环境,发布格式可选 jpeg(缺省,压缩,录包用) 或 raw(未压缩rgb8,接感知直喂)"
-    echo "用法: ./tztek_camera.sh ros2 <相机掩码> [发布帧率上限] [raw|jpeg]"
-    echo "  发布帧率上限: 可选,<=0或缺省不限流,如 10 = 最高10fps发布(采集帧率不变)"
-    echo "  raw|jpeg: 可选发布格式,缺省 jpeg;raw 带宽≈6MB/帧,建议配帧率上限"
-    echo "  例: 3检测相机(camera_01/02/04) 10fps raw: ./tztek_camera.sh ros2 11 10 raw"
-    echo "  只限帧率不改掩码时掩码传空串: ./tztek_camera.sh ros2 \"\" 10"
-    ./demo/ros2_demo $param2 $param3 $param4
+    local mask="${param2:-0}"        # 空=旧"无掩码"语义(0..3 路)，launch 侧 mask<=0 同口径
+    local fps_cap="${param3:-0}"     # 未传帧率 = 旧版不限流(0)
+    local -a args=(mask:="$mask" fps_cap:="$fps_cap")
+    if [ -n "$param4" ]; then
+        args+=(format:="$param4")
+    fi
+    echo "ROS2 发布已迁移，等价新命令: ros2 launch eqm5_camera camera.launch.py ${args[*]}"
+    exec ros2 launch eqm5_camera camera.launch.py "${args[@]}"
 }
 
 function ros1_func
@@ -223,6 +208,14 @@ store_params() {
 }  
 
 store_params "$@"
+
+# ROS2 分支提前分发：发布已迁移为标准包 src/eqm5_camera（ADR-0001），
+# SDK 库由 launch 注入 LD_LIBRARY_PATH、设备权限由 setup_env.sh 一次性安装，
+# 不需要本脚本前奏的 codec 拷贝 / sudo / init.sh
+if [ "$param1" = "ros2" ]; then
+    ros2_func
+    exit $?
+fi
 
 modprobe i2c-mux-pca954x
 

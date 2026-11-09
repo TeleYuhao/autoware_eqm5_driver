@@ -34,5 +34,7 @@ install(TARGETS ins570d_node DESTINATION lib/${PROJECT_NAME})
 install(TARGETS ins570d_protocol ARCHIVE DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
+# 授时门脚本装进 share：eqm5_sensors_bringup / eqm5_camera 的 launch 经包路径引用（ADR-0001）
+install(PROGRAMS tools/timesync_gate.sh DESTINATION share/${PROJECT_NAME}/tools)
 
 ament_package()
