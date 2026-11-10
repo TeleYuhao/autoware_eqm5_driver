@@ -2,6 +2,8 @@
 
 #include <sys/time.h>
 
+#include <cstdlib>
+
 #include <chrono>
 
 CCameraMgr::CCameraMgr(
@@ -121,8 +123,20 @@ void CCameraMgr::callbackImage(
   // 当前系统时间-rtcpu 时间（延迟）
   long diff_ms = stv.tv_sec * 1000 + stv.tv_nsec / 1000000 - ll_timestamp;
 
-  debug_info("[chan:%d]: frametime:%ld.%09ld,systime:%ld.%09ld,delay:%ldms interval:%ldms,llsysDiff:%ldms\n",
-    n_chan, st_time.tv_sec, st_time.tv_nsec, stv.tv_sec, stv.tv_nsec, diff_ms, dw_diff, ll_sys_diff);
+  // 逐帧延迟日志默认关（7路×10fps ≈ 70行/秒刷屏，vin_log.h 宏无级别开关且
+  // 是 vendor 文件不可改）；环境变量 CAMERA_FRAME_LOG=1 打开（延迟标定用，
+  // 配套工具 camera_drive/tools/calib_camera_latency.py）
+  static const bool s_frame_log_on =
+    []() {
+      const char * env = std::getenv("CAMERA_FRAME_LOG");
+      return env != nullptr && env[0] == '1';
+    }();
+  if (s_frame_log_on) {
+    debug_info(
+      "[chan:%d]: frametime:%ld.%09ld,systime:%ld.%09ld,delay:%ldms interval:%ldms,llsysDiff:%ldms\n",
+      n_chan, st_time.tv_sec, st_time.tv_nsec, stv.tv_sec, stv.tv_nsec, diff_ms, dw_diff,
+      ll_sys_diff);
+  }
   p_cam_mgr->m_llFrame++;
 
   /* 送入发布链（raw: 限流+I420 拷贝入池，发布线程转换发布；jpeg: 限流+送硬件编码） */
