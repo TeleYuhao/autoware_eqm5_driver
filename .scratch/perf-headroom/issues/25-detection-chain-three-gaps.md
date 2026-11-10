@@ -51,3 +51,37 @@ API 实证。
       非缺口; 需要时入口一行打开
 - [ ] 缺口②: 固化 TLR 命名空间解析口径, 加载后与 camera_0N 话题对账
 - [ ] 缺口③: producer 重注册机制定位(源码级), 评估竞态影响
+
+## 2026-11-10 四项排查增补(会话 meter_budget_203720 静态证据 + 主机检查)
+
+**① 无用负载(TLR 死重, 比"debug 开关"更大的发现)**: TLR 整链挂在
+camera6/camera7(eqm5 无此相机, 实际话题 camera_0N)——8 节点全空闲:
+2×decompressor + 2×fine_detector(TRT 引擎已载) + 4×classifier(TRT) +
+2×roi_visualizer。这解释了全部台架会话 traffic_signals=0。入口的
+[camera_01] 参数未传入 component_traffic_light include(只传 3 个 arg),
+组件侧无 camera_namespaces arg——命名空间来源待查(缺口②深化)。
+其余 debug 项: analytics_publisher / lanelet2_map_visualizer /
+euclidean_cluster 的 debug/clusters 发布; 无默认 rosbag 录制。
+
+**② 重复节点: 干净**。仅 CUDA 链(preprocessor×4/cuda_concat/cuda_ground_seg),
+无 CPU 双胞胎; 定位链 3 个 CPU 滤波是 NDT 输入所需, 非重复。
+
+**③ GPU→CPU 拷贝: 无 viz-only**。compatible 路径消费方 = OGM +
+voxel_grid_downsample_filter(真实 CPU 消费者, 必要); concat 仅启动期
+1 次 fallback beat。车上风险已含"观测端≤1"纪律(Studio 桥订阅点云=全量拷贝)。
+
+**④ 瓶颈/降频**:
+- 降频排除: MAXN 模式, 12 核恒 @2201MHz 满频, gpu@37.6°C / cpu@45°C
+  远离热阈(GR3D 94-98% 高峰期实测)
+- **CUDA 同步真问题(新增缺口④)**: centerpoint 的 blackboard 订阅未传
+  user_stream → 每 callback 后全进程同步(告警原文在 stack.log,
+  "process-wide synchronization") → 同容器 CUDA 节点被逐帧串行化,
+  疑为 cyclic p95 450ms 的重要贡献者; 修复 = CudaBlackboardSubscriber
+  构造传 stream(上游接口已有, 代码级改动)
+
+## 四项排查后的行动排序(优化批)
+
+1. 票25② TLR: 修 namespace 或暂关 use_traffic_light_recognition(最大死重)
+2. 缺口④ user_stream 修复(代码级 + 台架 A/B cyclic p95)
+3. debug 关闭包(roi_visualizer/analytics_publisher/map_visualizer)
+4. 无需动: 重复节点/GPU→CPU/降频
