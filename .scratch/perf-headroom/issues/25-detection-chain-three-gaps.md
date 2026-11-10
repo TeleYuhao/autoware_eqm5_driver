@@ -102,3 +102,29 @@ voxel_grid_downsample_filter(真实 CPU 消费者, 必要); concat 仅启动期
   地图门控 → 端到端 traffic_signals 恒零, 与软件无关
 - 出车形态: 维持 use_traffic_light_recognition=false(避免死重);
   两闸清除后翻 true
+
+## 2026-11-10 P2/P4 修复终账(user_stream 同步 + producer 重注册)
+
+**P2(缺口④) user_stream 修复: 已落地, 机制生效, cyclic 假设被数据否决**
+- 补丁: centerpoint_trt.hpp 加 getStream() + node.cpp 订阅器传
+  detector_ptr_->getStream()(与地分 2026-11-07 同款; universe a67440f315,
+  容器已重编 Release)
+- A/B(会话 meter_budget_233311 vs 基线): user_stream 告警 1→**0** ✓;
+  cyclic p95 centerpoint 443.6 vs 449.4 / 地分 445.0 vs 444.1——**无差**;
+  processing p50 38.4 vs 38.2——推理本身无变化(符合预期, 修复移除的是
+  同步屏障不是计算量)
+- **cyclic p95≈445ms 真因裁定**: 与 concat 匹配器 timeout_sec=0.45 精确
+  重合——回放源缺损(left 5.4Hz/right 7.5Hz)下 collector 等满 450ms 的
+  发布伪影, 全链节点同刷。实车 10Hz 授时源不受影响(已证 10.16Hz)。
+  台架侧 cyclic 治理到此为止, 真值以出车 meter_probe 为准
+- 保留补丁理由: 消除进程级同步(高并发争抢时的真实收益) +
+  use-after-free 风险封堵(上游告警原文自证)
+
+**P4(缺口③) producer 重注册: 当前形态未复现(0 次)**——出现于检测链
+断粮/TLR 异常形态的会话, 干净形态(15 节点)无此告警。降级为观察项,
+出车日志复现再查。
+
+**修复批总结(P2/P3/P4 全闭环)**: 软件侧已修=TLR 命名空间(launcher)+
+centerpoint 传流; 待非软件闸=TLR 图话题 remap(1 行, 随开随修)+地图
+红绿灯元素(制图侧); 观察项=producer 重注册。出车形态不变(15 节点,
+TLR off)。
