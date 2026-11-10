@@ -56,8 +56,11 @@ struct VanjeeSensorConfiguration : public LidarConfigurationBase
 {
   /// Multicast group to join ("" or "0.0.0.0" disables multicast).
   std::string multicast_ip{};
-  /// UDP receive buffer size in bytes (SO_RCVBUF).
-  uint32_t udp_socket_receive_buffer_size_bytes{1'000'000};
+  /// UDP receive buffer size in bytes (SO_RCVBUF). 8MB：雷达每帧一簇 UDP 包
+  /// 瞬时涌入（760 ~500 包/帧，10fps 四路并发），1MB(≈714包)在突发时刻溢出
+  /// 丢包（内核 receive buffer errors 实测 461 包/s），解码丢帧 → concat 四源
+  /// 凑不齐掉帧；8MB(≈5700包) 容纳 11 帧簇（2026-11-10 实车调优）
+  uint32_t udp_socket_receive_buffer_size_bytes{8'000'000};
   /// Azimuth window filter [deg], defaults to the full circle (no filtering).
   double azimuth_min_deg{0.0};
   double azimuth_max_deg{360.0};
