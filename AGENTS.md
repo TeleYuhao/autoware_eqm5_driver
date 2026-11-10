@@ -141,6 +141,20 @@ source install/setup.bash
   是最后手段（2026-11-08：空云归因探针迭代三版未稳，离线分析一次闭合）。
 - 票据里"机理推断"须标注为假设，与实测结论分行；假设未经隔离实验不得
   作为后续结论的证据链环节（2026-11-07 v27：cie 执行器假设曾被当作定论）。
+- **结论必须标注成立前提**（2026-11-10 两例实训："感知推理不是 GPU 大头"
+  只在检测链断粮前提下成立；"centerpoint_tiny 降型"被 onnx 字节数否决——
+  变体判别看文件字节/内容，不看名字）。检测链活性判定：栈日志
+  `grep -c "Fail to preprocess"`（>0 = CenterPoint 在逐帧跳过）。
+- **台架检测链标准形态 = `/home/nvidia/meter_budget.sh`**（2026-11-10 六轮
+  收敛，勿再手拼）：sim_time+bag --clock+localization 开+vehicle_interface
+  关+静态 map→base_link TF+合成初始位姿。缺静态 TF 时 CenterPoint 静默
+  零推理（0.53 稠密化以 map 为世界系），预算基线见
+  `.scratch/perf-headroom/budget-baseline-20261110.md` 三形态表。
+- 单引擎 A/B 快速路径：trtexec 在容器 `/usr/src/tensorrt/bin/trtexec`
+  （INT8 无范围表可建，时延有效精度无效）；nsys 入容器 =
+  `docker cp /opt/nvidia/nsight-systems autoware-eqm5:/opt/nvidia/`。
+- **并行会话票据撞号**（2026-11-10 实证：票 24 双会话同号）：立票前
+  `ls <票据目录> | sort -n | tail -1` 核对最新号再定号。
 - 容器内可 gdb（ptrace 可用）；独立进程节点用 `gdb -p <pid>` attach 捕获
   （`/tmp/bench_fusion_attach.sh` 模式），容器 launch 前缀罩不住独立节点。
 - 相机重编仅限 aarch64 车机：`cd camera_drive/demo && ./build.sh 4` → 产出 `demo/ros2_demo`；
