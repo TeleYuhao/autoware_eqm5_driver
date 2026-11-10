@@ -104,3 +104,34 @@ CenterPoint 直接相关。INT8/DLA/降频治理的价值重估为"削脉冲峰�
   地图原点, 合成零位姿被 NDT 拒收/错对齐); 出车有真位姿, 探针直接挂
 - nsys GR3D kernel→模型归因: 需 nsys 入容器(bind-mount 方案待做)
 - cyclic 对齐治理: 输入稀疏期的等待策略(丢帧/降频)属形态层
+
+## v3 增补(2026-11-10 出车形态 15 节点·全栈回放三粒度资源账本, 会话 meter_res_221733)
+
+**形态**: TLR 已摘(25→15 节点), bag 240s, GR3D avg 14.6% / p95 90% / max 99%,
+RAM max 19.2GB, SWAP 48MB。
+
+### 进程级(CPU=会话均值, RSS)
+
+| 进程 | CPU% | RSS | 说明 |
+|---|---|---|---|
+| **pointcloud_container** | **117%** | **1.88GB** | 15 个 composable 节点+TRT 引擎聚合(传感 CUDA×5+感知×8+定位滤波×3), 单进程不可按节点拆 CPU |
+| 相机解压容器 | 54% | 112MB | nvjpeg GPU 解压 |
+| ~~meter_probe~~ | (53%) | (890MB) | **观测开销须折扣**, 生产无此项 |
+| ros2 bag play | 25% | 959MB | 回放器(read-ahead 2000), 实车无此项 |
+| multi_object_tracker | 7.9% | 26MB | |
+| map_based_prediction | 5.9% | 36MB | |
+| gnss_poser / gyro_odom / feature_remover / lanelet_filter / pose_init / analytics / ekf / ndt | 3.4~5% | 21~36MB | 均轻 |
+
+### 节点级时延(processing p50/p95 ms, 与 v2 一致复证)
+
+CenterPoint 38.2/44.7(GPU 主脉冲, 5.79Hz 18.5obj) > 聚类 25.6/35.9(CPU 最大项)
+> 地分 10.8/34.7 > OGM 9.5/12.9 > concat ~6.9/39 > 预处理×4 1.2~2.9 >
+compare_map 1.1/lanelet 2.2/crop 3.8/tracker~0。cyclic p95 全链 ~445ms
+(节奏问题依旧, user_stream 全进程同步为头号嫌疑, 票25④)。
+
+### 结论
+
+- 生产形态真实负载 ≈ pointcloud_container 117% + 解压 54% + 一串 <8% 轻进程;
+  折扣探针/回放器后 12 核余量充足(总 <200%/1200%)
+- 内存大头 = pointcloud_container 1.88GB(TRT 引擎+点云缓冲), 系统峰值 19.2GB
+  距 62GB 上限远; **GPU 脉冲(p95 90-98%)仍是唯一压力形态**, CPU/RAM 均非瓶颈
