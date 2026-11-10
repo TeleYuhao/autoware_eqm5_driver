@@ -391,6 +391,11 @@ private:
 
 int main(int argc, char ** argv)
 {
+  // vendor SDK（libgeaccam）日志 printf 直写 stdout 且无级别开关（hb_pwm 触发
+  // 线程每 100ms 一条等，实车终端刷屏不可用，2026-11-10 用户反馈）；rclcpp 日志
+  // 走 stderr 不受影响。沉降后完整 SDK 日志在 /tmp/tztek_sdk.log 可查。
+  freopen("/tmp/tztek_sdk.log", "a", stdout);
+
   rclcpp::init(argc, argv);
 
   // 主线程 RR 调度（自旧版原样保留；无调度权限时静默跳过，不阻塞启动）
