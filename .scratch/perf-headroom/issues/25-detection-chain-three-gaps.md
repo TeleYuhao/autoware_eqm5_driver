@@ -85,3 +85,20 @@ voxel_grid_downsample_filter(真实 CPU 消费者, 必要); concat 仅启动期
 2. 缺口④ user_stream 修复(代码级 + 台架 A/B cyclic p95)
 3. debug 关闭包(roi_visualizer/analytics_publisher/map_visualizer)
 4. 无需动: 重复节点/GPU→CPU/降频
+
+## 2026-11-10 P3 修复会话终账(TLR 命名空间+模式+两层余闸)
+
+- ✅ 已修: 上游 fine/whole_image 两 launcher 硬编码 camera6/7 → camera_01
+  (launcher 树源+install 已同步; 装载验证 20 节点 0 异常, TLR 节点全部
+  camera_01 命名空间)
+- ✅ 模式定版: whole_image_detection(yolox 整图)——nav_map_v1 红绿灯
+  元素 grep=0, fine/地图驱动恒零; 入口已加
+  traffic_light_recognition/high_accuracy_detection_type arg
+- ⚠️ 余闸①(1 行): TLR 解压器订阅 image_raw/compressed, 本车发布
+  image/compressed——话题名错位(compressed 9.37Hz 实测在流,
+  image_raw=0 实测无人发)。修法: detector launcher 解压器 remap 按
+  车定制
+- ⚠️ 余闸②(制图侧): 地图无红绿灯元素, 0.53 selector 按 expect ROIs
+  地图门控 → 端到端 traffic_signals 恒零, 与软件无关
+- 出车形态: 维持 use_traffic_light_recognition=false(避免死重);
+  两闸清除后翻 true
