@@ -224,3 +224,29 @@ DDS 拷贝税" 是 CPU 链四跳时代的账。CUDA 生产链的跨进程拷贝�
 - 下一步（用户在场）：sudo modprobe -r agnocast && modprobe agnocast（清内核
   态）→ 重跑 l1_live_ab.sh agnocast → 复发则 gdb attach 发布进程抓 SIGBUS
   现场；dmesg 查 bus error 内核侧日志
+
+## 2026-11-10 续：SIGBUS 未复发（n=2）+ 全链真通数据 + 两个新发现
+
+**机器重启（内核态全新）后**：agnocast kmod 随持久化配置自动加载；重跑
+l1_live_ab.sh agnocast 两轮（60s×2）：
+- **SIGBUS 零复发**（4 wrapper 存活、died=0）→ 前两轮 SIGBUS 与 kmod 会话
+  内核态残留强相关（异常死亡进程未清理 + modprobe -r 因 "Module is in use"
+  失败——**kmod 引用计数泄漏**实证：无任何进程持有 /dev/agnocast fd 仍
+  "in use"，vma 引用未随异常死亡释放，agnocast kmod 自身缺陷）
+- **全链真通数据**：concat 输出 30 万点/帧（XYZIR 16B 布局）经 DDS 可见，
+  发布→订阅→拼接完整跑通；discovery agent 会把 agnocast 话题注册进 DDS
+  发现（raw_ex 的 DDS 侧可见 Publisher=1/Subscription=3，数据仍走 shm）
+- **concat 处理节拍异常（待查）**：processing 46.87→122.33Hz 逐轮加速
+  （DDS 基线 10Hz）——agnocast 投递节拍下 concat 匹配策略（宽窗口
+  0.15/0.45 回放值 + 未授时）行为失控，输出时序一致性存疑；实车授时 +
+  窗口收紧 0.05/0.2（AGENTS 票 19 口径）后复测
+- /var/crash 有一枚 2026-11-09 15:01 的 ros2 crash（B 组实验时段，与
+  SIGBUS 关系未查）
+
+**当前生产形态**：雷达 DDS（同二进制去 env），四雷达 front 9.98/rear
+9.92Hz 宿主机探针确认。agnocast 使能路径完整保留（EQM5_AGNOCAST=ON 编译
+二进制 + ENABLE_AGNOCAST=1 + heaphook PRELOAD 即切）。
+
+**遗留清单**：①SIGBUS 偶发性（n=2 通过，机制未定位，kmod 引用泄漏 bug
+上报上游候选）②concat 节拍 ③主树 wrapper 库带宏重编（use_agnocast 恒假
+修正）④A2R 数据桥确认（当前 discovery 注册仅发现层）。
