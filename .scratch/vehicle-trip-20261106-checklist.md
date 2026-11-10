@@ -220,3 +220,9 @@ docker exec autoware-eqm5 bash -c 'source /opt/ros/humble/setup.bash; \
 **决策预告（回场后定, 不在车上做）**: 若实车 10Hz 输入下 CenterPoint 脉冲
 挤占链路（对照预算表判据）→ 优化批开: TLR 按需(票07) + yolox INT8(票22
 快照 -29%) + [需拍板] 检测降频。若各链 hz 达标 → 脉冲问题闭环不再治理。
+
+## 2026-11-11 出车对照(必读配套)
+
+预期性能/验证点/悬案裁决/回场一键分析, 全部在:
+`.scratch/perf-headroom/vehicle-trip-20261111-expectations.md`
+出车前过一遍 §3 形态纪律, 回场按 §4 对账表逐项填。
