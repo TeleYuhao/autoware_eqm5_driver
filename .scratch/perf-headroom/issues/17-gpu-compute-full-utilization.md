@@ -387,3 +387,46 @@ use_camera_lidar_fusion:=true 全栈 ×3 轮:
 - **fused clusters (端到端输出): 6.67~7.09 Hz, 750~860 KB/s, 单帧 45~130KB**
 - 融合节点全程存活; 死因仅 vanjee×4 良性
 → **融合链复活确认; 默认值翻转只欠一次独立台架/出车验证窗口**。
+
+## 2026-11-09 实车单链 A/B: agnocast 无增益, 传输层在实车态不构成瓶颈
+
+用户质询"agnocast 只在 bag 上测过, 实车输入下没测过"触发补测 (车在车上,
+真实四雷达 10Hz UDP 流直喂传感链, launch_driver:=false, CUDA 链, 调优 DDS
+配置统一, 新脚本 /home/nvidia/l1_live_ab.sh):
+
+| 配置 | concat 速率 | processing_time | 产物目录 |
+|---|---|---|---|
+| 实车 DDS (调优) | **1200 条 @ 10.00Hz** | 3.4~85.4ms | l1_live_dds_20261109_151455 |
+| 实车 agnocast (使能编译+cie+heaphook2.4.1) | 1199 条 @ 9.99Hz | 3.4~69.0ms | l1_live_agnocast_20261109_153509 |
+
+**两个关键发现**:
+1. **实车态传输层不是瓶颈**: 两种传输 concat 都跟满 10Hz 输入 (台架 bag 态
+   DDS 6.92 / agnocast 7.91 的差异在实车态消失——bag 回放的录制间隙/抖动
+   才是台架 concat 限速的输入侧根源, 真实雷达流无此问题)。
+2. **agnocast 快路径在现拓扑下用不上** (日志直接证据): vanjee 雷达驱动是
+   DDS 发布, agnocast 使能的 prep/concat 订阅端收不到 agnocast 发布方, 每
+   帧走 `The compatible callback was called (performance loss)` 的 DDS 兼容
+   回退——B 组实质是 DDS 回退路径, 与 A 组持平自洽。agnocast 真正生效需
+   发布方也 agnocast 化 (vanjee 驱动无此支持; 上游 wrapper 只覆盖订阅侧)。
+
+**结论**: 实车生产维持调优 DDS (与 v27 终局一致); agnocast 的实车启用前
+提 = 发布侧支持, 属上游工作, 本仓不排期。构建法与回退 (rm -rf build + 无
+env 重编) 已在本日复演一遍, 全流程可重复。
+
+**台架纪律新增**: pkill 自匹配坑第三次复发 (kill cie 时命令文本含进程名
+被自杀, exit 143), 括号技巧 `[a]gnocast_component_container_[c]ie` 必须
+成为肌肉记忆。
+
+## 2026-11-09 实车 A/B 勘误：B 组实为 DDS 回退路径（wrapper 库 use_agnocast 恒假）
+
+2026-11-10 vanjee 改造时发现：/home/autoware install 的 wrapper 库编译 flags
+**无 USE_AGNOCAST_ENABLED**（flags.make 实证）→ 库内 use_agnocast() 恒 false →
+wrapper 自由函数 create_publisher 永远回退 DDS（ROS2Publisher）。
+
+**勘误**：昨天 B 组"agnocast 9.99Hz"的 compatible-callback 警告（DDS 兼容
+回退）同根因——B 组从创建发布器起就没离开过 DDS，A/B 持平的真正解释是
+**两组实为同一传输**，"agnocast 无增益"结论保留但机理表述修正：不是
+agnocast 快路径慢，是**快路径根本没被走到**（上游 wrapper 库构建漏宏）。
+
+**影响面**：昨天票据的"B 组 9.99Hz"数据有效但定性为 DDS；主树 wrapper 库
+重编（带 USE_AGNOCAST_ENABLED）后再跑 A/B 才是真正的 agnocast vs DDS。
