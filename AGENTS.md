@@ -24,13 +24,17 @@ NVIDIA Jetson（aarch64，JetPack 6 / R36）。所有数据按 Autoware 规范�
 
 ```bash
 source /opt/ros/humble/setup.bash
-colcon build --symlink-install      # 在仓库根执行
+colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release   # 在仓库根执行
 source install/setup.bash
 ```
 
+- **colcon 必带 `-DCMAKE_BUILD_TYPE=Release`**（2026-11-10 文档对齐审计实证：
+  车机 driver/description 两树曾整树空 build type = -O0 运行，传感驱动
+  全量无优化；与 2026-11-05 autoware 工作区同款坑，两树已带 Release 重编）
 - 车机（Jetson）整仓编译在 `autoware-eqm5` 容器内做（宿主仓库挂载为容器内
   `/home/eqm5/driver`）：`docker exec autoware-eqm5 bash -c 'source /opt/ros/humble/setup.bash
-  && cd /home/eqm5/driver && colcon build --symlink-install'`。容器内无
+  && cd /home/eqm5/driver && colcon build --symlink-install --cmake-args
+  -DCMAKE_BUILD_TYPE=Release'`。容器内无
   `/opt/autoware`，消息层靠仓内 vendored 包（autoware_sensing_msgs /
   radar_msgs_humble / autoware_cmake），含 `eqm5_vehicle_interface` 全量可编、
   无需 skip；容器以 root 运行，`build/ install/ log/` 为 root 属主属正常，
@@ -143,7 +147,15 @@ source install/setup.bash
   链接前必须先 source ROS 环境（GNU ld 靠 `LD_LIBRARY_PATH` 解析 `ament_index_cpp`
   等传递依赖，裸跑必 undefined reference 失败）
 - **容器内 ROS CLI 诊断三件套**（2026-11-05 实训，跳过必得假象）：①
-  `CYCLONEDDS_URI=` 清空（镜像默认绑定 `eno1`，未接线时 DDS 全断）；
+  `CYCLONEDDS_URI=` 清空（诊断时避免生产 xml 差异干扰；2026-11-02 起
+  生产 xml 绑 `lo` + `eno1`(optional)，域控离车/未接线时自动收敛 lo，
+  本机发现/数据面实测无损——"只绑 eno1 时代未接线=DDS 全断"为历史
+  教训，清空动作仍保留，防 env hook 指向异常配置）；
+  **lo 多播已按 Autoware 官方指引开启**（2026-11-10 A/B 实测矩阵：
+  4.8MB@10Hz×4/8 订阅者，速率四态全满速 10Hz 与多播无关；发布者 CPU
+  多播开 5%/6% vs 关 7%/10%——纯收益但非卡顿根因级别；警告日志噪音
+  归零）。**持久化已落地**（2026-11-10 宿主机 systemd 服务
+  `multicast-lo.service`，enabled+success，重启不再回退）；
   **②补（2026-11-05 晚实训）：清空必须放在所有 `source .../setup.bash`
   之后**——`/opt/ros/humble` 的 env hook 会把 URI 重设回
   `file:///home/autoware/cyclonedds.xml`，inline 前缀
