@@ -164,3 +164,63 @@ PR**。近期相机链 CPU 减负走票 09 第一步 TL 去重（票 09 硬件�
 **2026-11-05 创建：** 微基准与现状盘点来自用户"零拷贝测试能不能先做"的
 追问。结论：测试已做（上表），intra 是低垂果实（无新基础设施，风险=复现
 10-22 的功能性 bug），agnocast 是完整方案（多一步版本对齐 + 模块加载）。
+
+## 2026-11-09 判死: intra 第一步对 CUDA 生产链不适用 (实车实证, 用户质询触发)
+
+实车真实雷达流下置 `use_intra_process:=true` (fork lidar.launch.xml 新增透传,
+l1_live_ab.sh intra=on, 产物 l1_live_dds_intraon_20261109_160747):
+
+**结果: 5 组件构造即失败**, rclcpp 抛 "intraprocess communication allowed
+only with volatile durability"——CUDA 组件构造中创建的 cuda_blackboard
+negotiated 话题是 transient_local, 节点级 intra 直接拒绝
+(cuda_blackboard 测试 fixture 注释自证此设计约束:
+"node-wide intra-process would reject negotiated's transient_local topic")。
+2026-10-22 的"compatible 订阅回调仅一次"bug 与此同族, 重新定性: 不是
+rclcpp 大消息 bug, 是 intra 与 cuda_blackboard 生态的设计级冲突。
+
+**更重要的认知修正: intra 对 CUDA 链本来就没有增量**。0.53 CUDA 链
+(preprocessor→concat) 组件间输入/输出已是 cuda_blackboard GPU shm 零拷贝
+(CudaBlackboardPublisher/Subscriber, 源码实证)——票 08 微基准的 "~1 核
+DDS 拷贝税" 是 CPU 链四跳时代的账。CUDA 生产链的跨进程拷贝只剩两处:
+①驱动→crop 第一跳 (跨进程, intra 本来就救不了); ②concat→感知输出一跳
+(跨容器)。两者都只有跨进程零拷贝 (agnocast 类方案) 能救。
+
+**结论**: 票 08 第一步关闭 (不适用); 零拷贝路线收敛为"跨进程跳的 agnocast
+化"——雷达驱动发布侧改造 (上游 Method 1) 与 concat→感知跳, 收益锚定为 CPU/
+内存带宽而非帧率 (票 17 实车 A/B: DDS 已 10Hz 全速)。
+
+## 2026-11-10 vanjee_points 发布侧 agnocast 改造落地（ DDS 缺省回归全绿）+ SIGBUS 遗留
+
+**改造**（提交 1110ea6，模式 = eqm5_camera/ADR-0002 同款双路径）：
+- 触点隔离 `src/nebula_vanjee/.../vanjee_agnocast_transport.hpp`：`publish_from`
+  组合式接口（agnocast loaned 指针不能 release() 成 std::unique_ptr——删除器
+  不同会破坏 shm 池；生命周期必须留在发布器内部）；fill 走 resize+memcpy
+  （shm loaned 消息禁 move 赋值 vector 字段——会移交 CPU 堆指针）
+- 双轴：编译门 `EQM5_AGNOCAST=ON`（EQM5_AGNOCAST_ENABLED + USE_AGNOCAST_ENABLED
+  双宏，wrapper 头全文在 USE_AGNOCAST_ENABLED 内）+ 运行门 `ENABLE_AGNOCAST=1`
+  （transport 头自管 env 判定）
+- **绕开 wrapper 库 use_agnocast()**：/home/autoware install 的 wrapper 库编译
+  flags 无 USE_AGNOCAST_ENABLED → 库内 use_agnocast() 恒 false，自由函数
+  create_publisher 永远 DDS 回退（昨天 B 组"agnocast 9.99Hz"的 compatible
+  callback 警告同根因——**昨天所谓 agnocast 实车数据实为 DDS 回退路径**，
+  A/B 持平的真正解释）, 主树 wrapper 库重编（带宏）是后续要务
+- switchable main：`autoware_agnopcast_wrapper_register_node` 宏生成 main
+  （wrapper init + ENABLE_AGNOCAST env 运行期切 agnocast/rclcpp executor；
+  编译期临时置 env 让宏接好 agnocast 侧接线）
+- 车机接线三坑：①CMake 需要 source /home/autoware/install（wrapper 传递依赖）；
+  ②裸名 -l 需 target_link_directories；③**agnocast 库必须显式进 NEEDED 闭包**
+  （链接 agnocast target——dlopen 组件的符号经 NEEDED 闭包解析，LD_LIBRARY_PATH
+  兜底无效）
+- **agnocast 使能态已证**：四路在线 + /dev/agnocast fd×4 + DDS 侧
+  pointcloud_raw_ex 消失（agnocast 单路径行为标志）
+- **DDS 缺省回归全绿**：编译 + 26 gtest + 车机四雷达 10.003Hz（宿主机探针）
+
+**遗留 SIGBUS**（agnocast 使能态、订阅端接入后发布端 exit -7）：
+- 已排除：内核池 16GB 充足、heaphook/agnocastlib 2.4.1 版本对齐、heaphook
+  已 LD_PRELOAD
+- 已观察：发布端 fill（resize 触发 hooked 分配）时 SIGBUS；gdb run 单路时
+  ADD_PROCESS failed: Invalid argument（kmod 进程表残留嫌疑——异常死亡进程
+  未从内核表清理）；kmod reload 与 dmesg 现场**需要 sudo**（会话无免密）
+- 下一步（用户在场）：sudo modprobe -r agnocast && modprobe agnocast（清内核
+  态）→ 重跑 l1_live_ab.sh agnocast → 复发则 gdb attach 发布进程抓 SIGBUS
+  现场；dmesg 查 bus error 内核侧日志
