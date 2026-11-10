@@ -39,14 +39,17 @@ from launch.actions import (
     RegisterEventHandler,
 )
 from launch.event_handlers import OnProcessExit
-from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.launch_description_sources import AnyLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
 
 def _include(pkg, launch_file, arguments=None):
+    # AnyLaunchDescriptionSource：按目标文件后缀自动分发前端（XML/py/yaml）。
+    # 此前用 PythonLaunchDescriptionSource 把 .xml 当 Python 源码解析——
+    # SyntaxError: invalid character '（' (U+FF08)，2026-11-10 实车首跑实证
     return IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
+        AnyLaunchDescriptionSource(
             PathJoinSubstitution([FindPackageShare(pkg), 'launch', launch_file])),
         launch_arguments=(arguments or {}).items(),
     )
