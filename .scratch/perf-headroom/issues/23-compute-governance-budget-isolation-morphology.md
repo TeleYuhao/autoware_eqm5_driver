@@ -23,17 +23,20 @@ p95 不超预算。
 
 ## 三层结构
 
-1. **计量层(2026-11-10 完成 v1, 五轮台架)**
-   - [x] 模块时延预算表 → `perf-headroom/budget-baseline-20261110.md`
-     (传感/地分/拼接/聚类/预测/定位裁剪全量 p50/p95; CenterPoint/TLR/OGM
-     待出车真位姿补全; 裁剪全栈 GR3D avg 5.9-6.9% p95 24-29% 稳态不震荡)
-   - [ ] nsys 全栈 trace(需 nsys 入容器, bind-mount 方案待做)
-   - 计量副产品(已落库): tegrastats 采集修复(l1_live_ab.sh)、地分池
-     256→192MB(票20 候选提前落地, 加载期 OOM 实证)、meter_budget.sh
-     标准形态收敛、eqm5_meter_probe.py 入库
-   - **核心发现**: 处理时延全链 OK, 但 cyclic(节奏)p50 已超 100ms 节拍、
-     p95 426-452ms(带定位)——负载可控问题本质是**节奏对齐问题**,
-     不是算力总量问题; 0-99-0 治理第一杠杆 = 形态层
+1. **计量层(2026-11-10 完成 v2, 六轮台架 + nsys 归因)**
+   - [x] 模块时延预算表 v2 → `perf-headroom/budget-baseline-20261110.md`
+     (**CenterPoint 真值到手**: 5.77Hz 18.6obj/帧, 推理 p50 38.8ms p95 51.4ms;
+     静态 TF 打通检测链, OGM/tracking 全通)
+   - [x] nsys 归因: trace 260s, GPU kernel 总 10.7s(检测链断粮态下传感链
+     独占; TRT kernel=0 实证)——**由此揪出 CenterPoint 零推理根因**
+     (map 世界系稠密化依赖 base_link↔map TF); nsu 入容器方案 =
+     docker cp 整目录(docker cp 复用可行, 无需重启容器)
+   - **最重要发现**: 检测链活后 GR3D avg 18.3% / p95 98%——CenterPoint
+     推理脉冲是 0-99-0 的物理来源; 治理 = 削脉冲(票22 INT8 路线 + 形态层)
+   - 新缺口立票25(detection_by_tracker 缺载 / TLR 命名空间漂移 /
+     blackboard producer 重注册)
+   - 计量副产品(已落库): tegrastats 采集修复、地分池 256→192MB、
+     meter_budget.sh 标准形态、eqm5_meter_probe.py 入库
 2. **隔离层(出车批后台架 A/B)**
    - [ ] yolox/TLR 族 DLA 下放(dla_core_id)——硬件级隔离出 GR3D
    - [ ] CPU 分组绑核(驱动/感知/定位规划核段)

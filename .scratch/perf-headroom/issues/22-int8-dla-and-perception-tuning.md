@@ -38,6 +38,22 @@
 - DLA 对 YOLOX 类模型的算子覆盖率与回退行为
 - Autoware 社区对感知 INT8 的既有实践
 
+## trtexec A/B 快照(2026-11-10 件4, 真硅 Orin, TLR 粗检模型)
+
+yolox_s_car_ped_tl_detector_960_960_batch_1(= TLR whole_image_detector):
+
+| 精度 | GPU compute mean | e2e latency mean | 备注 |
+|---|---|---|---|
+| FP16 | 5.20ms | 5.73ms | 基线 |
+| INT8(无范围表) | **3.69ms** | 4.27ms | **-29% GPU 时延**; 时延有效精度无效 |
+
+- 判读: yolox INT8 收益 = 每脉冲省 ~1.5ms, 10Hz 下 ≈1.5% GPU busy——
+  **正收益但非 0-99-0 的主解**(主脉冲源 CenterPoint 38.8ms 不可削,
+  见 budget-baseline v2); 与上游默认对齐时顺手做
+- 精度 A/B(必做, 优化批): 走节点路径构建(clip_value 6.0 手工范围,
+  int8 不需校准图——tensorrt_yolox.cpp:71 实证) + bag 真图对比检测召回
+- 引擎产物: 容器 /tmp/yolox_{fp16,int8}.engine(临时)
+
 ## 验收
 
 - [x] research 文档落盘并给结论(2026-11-10,

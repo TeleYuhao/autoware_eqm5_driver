@@ -1,5 +1,48 @@
 # 模块算力预算基线 v1(票23 计量层, 2026-11-10 台架)
 
+## v2 增补(同日第六轮: 静态 TF 后检测链打通, 预算表补全)
+
+**突破**: 台架加静态 map→base_link TF 后, 检测链全通。此前五轮
+CenterPoint"零推理"的根因 = **0.53 CenterPoint 稠密化以 map 为世界系
+(centerpoint_common.param.yaml densification_params.world_frame_id: map),
+无 base_link↔map TF 时逐帧 "Fail to preprocess and skip to detect"**——
+nsys 实证 260s 内 TRT kernel 数为 0。这同时解释 compare_map_filter 全丢、
+OGM 全零(同一 TF 断裂的三个症状)。
+
+### 检测链打通后的预算表(会话 meter_budget_20261110_203720)
+
+| 模块 | hz | p50 | p95 | max | 判定 |
+|---|---|---|---|---|---|
+| **CenterPoint 推理** | 5.77Hz, 18.6 obj/帧 | **38.8ms** | **51.4ms** | 78.1ms | OK(但脉冲重) |
+| 聚类(含真实目标) | — | 28.0 | 45.7 | 82.3 | OK |
+| 地分(真实负载) | — | 9.7 | 37.5 | 63.1 | OK |
+| OGM | 5.77Hz | 9.0 | 13.1 | 30.3 | OK |
+| tracking 输出 | 9.81Hz, 25.8 obj/帧 | — | — | — | ✓ |
+| detection/objects | 0 | — | — | — | 见遗留② |
+
+### GR3D 三形态对照(同一台架, 唯一变量=检测链是否活)
+
+| 形态 | GR3D avg | p95 | max |
+|---|---|---|---|
+| 传感链独立(L1) | 4~6% | <30% | ~30% |
+| 裁剪全栈, 检测链断(TF 断) | 5.9~6.9% | 24~29% | 96~98% |
+| **裁剪全栈, 检测链活(静态 TF)** | **18.3%** | **98%** | 99% |
+
+**结论修正**: 此前"感知推理不是大头"的判断只在检测链断粮的前提下成立。
+检测链活后, CenterPoint 推理脉冲(38.8ms/帧 × 5.77Hz)把 GPU p95 打到
+98%——**推理脉冲型负载就是 0-99-0 的物理来源**, 用户担心的震荡与
+CenterPoint 直接相关。INT8/DLA/降频治理的价值重估为"削脉冲峰值"。
+
+### 遗留(升级为票据)
+
+1. detection_by_tracker 节点在 0.53 eqm5 形态**从未加载**(检测合并输出
+   detection/objects 恒零; tracking/objects 9.81Hz 为实际主输出)——疑似
+   0.51→0.53 迁移缺口(同票20 TLR 缺口类), 待查上游接线
+2. TLR 相机命名空间跨会话漂移(camera_02/04 ↔ camera6/7 两种都出现过),
+   与 eqm5 实际相机名(camera_0N)存在错位风险——TLR 链路需专项核对
+3. CUDA Blackboard producer 逐帧重注册告警("already exists. Deleting.
+   It had 1 tickets left")——机制待查, 可能造成实例 ID 与消费竞态
+
 - 数据源: sensor_logs/meter_budget_20261110_19{1424,2328,30,3623,4935} 五轮会话
 - 形态: 裁剪全栈(传感+感知+TLR+地图+定位, 无规划/控制/API/RViz) + bag
   eqm5_20261104_160154 240s + tegrastats 1s

@@ -185,3 +185,37 @@ python3 src/eqm5_ins570d/tools/timesync_report.py <最新bag目录>   # 源间�
 # analyze_trip.py 流程分析 tegrastats → concat 波动带定版(票17)
 # TLR 内存结论回填票 20
 ```
+
+## 2026-11-10 增补（票 22/23/24 计量与治理结论, 出车前必读）
+
+**本轮上车变更清单（相对上次）**:
+- 地分 CUDA 池 256→192MB（票 20 候选提前落地, 台架 25 节点 0 异常通过;
+  yaml 在容器树 symlink 生效, 无需重编）
+- 其余不变: 融合链默认 false（一次出车只验一个变更的原则让位给上次已验
+  的 TLR 接线; 融合仍等台架确认后开）
+
+**形态纪律（票 08/02 实证, 直接决定 GR3D 曲线形态）**:
+- 观测端至多一个: 远端 Foxglove **或** 车 rviz, 二选一
+- 行驶态不开 rviz; 观测不需要定位/规划时关（裁剪形态 GR3D 0-29% 实证）
+
+**计量挂载（出车数据一次拿全, 补预算表 v2 缺的三块）**:
+```bash
+# 起栈后、起步前挂 240s, 行驶中再挂一段（容器内）:
+docker exec autoware-eqm5 bash -c 'source /opt/ros/humble/setup.bash; \
+  source /home/autoware/install/setup.bash; source /home/eqm5/description/install/setup.bash; \
+  python3 /home/eqm5/description/tools/eqm5_meter_probe.py 240' | tee /tmp/meter_live.log
+# 目标真值: CenterPoint@10Hz 输入的 p50/p95、TLR 三模型时延、定位链时延
+```
+- tegrastats 采集已修（l1_live_ab.sh 宿主直跑）, 全程自动, 回场分析对照
+  budget-baseline-20261110.md 三形态表
+
+**检测链活性前提（票 23 台架实证, 易踩）**:
+- `launch_localization:=false` 形态下 map→base_link TF 断, CenterPoint
+  逐帧静默 skip（TRT 不推理）、compare_map_filter 全丢、TLR map_based 退化
+  ——要检测数据必须 `launch_localization:=true` + 给初始位姿（GNSS 或
+  RViz 2D Pose Estimate）
+- 门禁增查: `grep -c "Fail to preprocess" /tmp/vehicle_stack.log` 必须 0
+
+**决策预告（回场后定, 不在车上做）**: 若实车 10Hz 输入下 CenterPoint 脉冲
+挤占链路（对照预算表判据）→ 优化批开: TLR 按需(票07) + yolox INT8(票22
+快照 -29%) + [需拍板] 检测降频。若各链 hz 达标 → 脉冲问题闭环不再治理。
