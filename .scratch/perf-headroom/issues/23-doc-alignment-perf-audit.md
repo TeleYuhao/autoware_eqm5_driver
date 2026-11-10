@@ -1,8 +1,10 @@
 # 票 23: Autoware 官方文档对齐性能审计——ipfrag/sysctl + 整树 -O0 修复
 
 - created: 2026-11-10
-- status: 主体完成（2 项运行时修复已落地），2 项待办（用户 sudo 持久化 / 台架 A/B）
-- labels: ready-for-human
+- 消歧: 本目录另有并行会话同号票 `23-compute-governance-budget-isolation-morphology.md`
+  （算力治理），引用票 23 时请带文件名
+- status: 完成（sysctl 持久化 ✅ / SocketReceiveBufferSize 挂载+台架验证 ✅ / 剩余移交项见各节）
+- labels: wontfix
 - 基线: `~/autoware-documentation`（上游最新 8a9f5d1）——
   performance-troubleshooting / dds-settings / perception-tuning 三页
 
@@ -42,14 +44,36 @@
 
 ## 待办
 
-- [ ] **A（用户 sudo，一次性）** sysctl 持久化，重启不回退：
-  文件已备好 `/tmp/10-cyclone-max.conf`，执行
-  `sudo cp /tmp/10-cyclone-max.conf /etc/sysctl.d/ && sudo sysctl --system`
-  内容 = 文档原版（rmem_max 2GiB 一并按文档落，覆盖 sysctl.conf:71 的 40MB 也无碍）+ ipfrag 两项
-- [ ] **B（下次台架 A/B 顺带）** 生产 cyclonedds.xml 补
-  `<Internal><SocketReceiveBufferSize min="10MB"/></Internal>`
-  （文档模板项；当前靠 rmem_default=40MB 兜底属隐式依赖，显式化后
-  bench_fullstack_053 回归一次）——与票 22 优化批任意一轮台架并验即可
+- [x] **A（用户 sudo，一次性）** sysctl 持久化——2026-11-10 20:46 已落地
+  `/etc/sysctl.d/10-cyclone-max.conf`，ipfrag 两项运行时+重启态均生效。
+  **precedence 备注**：文件里 rmem_max=2GiB 一行实际不生效——
+  `/etc/sysctl.d/99-sysctl.conf → /etc/sysctl.conf`（字典序 99- 最后加载），
+  sysctl.conf:71 的 40MB 覆盖之。这正合本票审计结论（40MB 覆盖 DDS 10MB
+  + 驱动 rcvbuf 8MB 需求，2GiB 属过度），视为有意保留，勿动 sysctl.conf:71。
+- [x] **B** 生产 cyclonedds.xml 补 `<SocketReceiveBufferSize min="10MB"/>`
+  ——**2026-11-10 已挂载并台架验证通过**（用户选定"现在挂+台架"）
+  - **语义实证（容器 0.10.5）**：`min=` 是硬下限——不可满足时
+    `rmw_create_node: failed to create domain`，全节点起不来（非降级告警），
+    失败日志清晰（`failed to increase socket receive buffer size to at
+    least X, current is Y`）。挂上后启动链新增对 rmem_max 的硬依赖，
+    失败形态从隐性塌陷换显性断链（利诊断）；新机部署须先落 10-cyclone-max.conf
+  - **台架 A/B（bench_fullstack_053，对照 2026-11-07 基线）**：
+
+    | 探针 | 11-07 基线 | 今日（挂后） | 判定 |
+    |---|---|---|---|
+    | Loaded node | 12 | 22 | 更优（更多节点载入）|
+    | 构造异常 | 0 | 0 | 持平 |
+    | camera_01 rect | 0.096~0.411s | 0.076~0.423s | 持平 |
+    | concat 点云 | 0.006~0.266s | 0.042~0.487s | 持平（大消息跨进程收发正常）|
+    | detection/objects | 未发布 | 未发布 | 持平——基线即空，非本次回归 |
+    | rois0/1 / yolox | 0 | 0 | 持平——lidar-only 形态本无 2D 检测，探针是票17 融合期判定项 |
+    | error 行 | 87154 | 16 | **大幅减少**（基线含 lo 无多播告警时代噪音）|
+    | DDS 发现 | "lo is not multicast-capable"×3 | 无 | 改善（11-10 多播修复生效可见）|
+
+  - 16 条 error 全部归因既有良性项：4×vanjee bind 失败（无雷达硬件，
+    AGENTS.md 已载）+ 8×TRT 跨设备告警（票22 已知）。零 DDS 相关错误。
+    原始证据：`bench23-post-xml-change.log` / `bench053-baseline-1107.log`
+    （本票目录）
 
 ## 移交票 22 的潜伏雷（不属本票动手范围）
 

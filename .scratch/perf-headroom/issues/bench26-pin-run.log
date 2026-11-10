@@ -1,0 +1,29 @@
+not found: "/home/eqm5/description/install/autoware_perception_launch/share/autoware_perception_launch/local_setup.bash"
+=== [1] TF + 解压层 ===
+=== [2] 裁剪全栈(传感+感知+地图) ===
+=== [3] 装载统计 ===
+传感+感知 Loaded node: 22
+构造异常: 0
+=== [3.5] 票24① 绑核: 容器线程 → 核 4-11 (簇1+2) ===
+已钉容器进程数: 4
+=== [4] bag 240s ===
+pid 32271's current affinity list: 0-11
+pid 32271's new affinity list: 0-3
+bag 回放钉 0-3 (簇0): pid 32271
+=== [5] 话题探针 ===
+	min: 0.084s max: 0.409s std dev: 0.10788s window: 20
+	min: 0.052s max: 0.312s std dev: 0.07666s window: 20
+WARNING: topic [/perception/object_recognition/detection/objects] does not appear to be published yet
+--- rois0 (yolox ROI, 相机接线判定项) ---
+WARNING: topic [/perception/object_recognition/detection/rois0] does not appear to be published yet
+WARNING: topic [/perception/object_recognition/detection/rois1] does not appear to be published yet
+1794317912.781205 [0]       ros2: eno1: optional interface was not found.
+--- 地面分割输出(CUDA 化判定项) ---
+1794317925.112103 [0]       ros2: eno1: optional interface was not found.
+--- 聚类输出(无 map TF 也应活) ---
+1794317940.440186 [0]       ros2: eno1: optional interface was not found.
+=== [6] yolox 存活 ===
+0
+16
+=== [7] 台架验证脚本完成 ===
+=== [8] GR3D ===

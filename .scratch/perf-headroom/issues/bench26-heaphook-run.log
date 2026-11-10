@@ -1,0 +1,24 @@
+not found: "/home/eqm5/description/install/autoware_perception_launch/share/autoware_perception_launch/local_setup.bash"
+=== [1] TF + 解压层 ===
+=== [2] 裁剪全栈(传感+感知+地图) ===
+=== [3] 装载统计 ===
+传感+感知 Loaded node: 16
+构造异常: 0
+=== [4] bag 240s ===
+=== [5] 话题探针 ===
+	min: 0.075s max: 0.415s std dev: 0.11073s window: 20
+WARNING: topic [/sensing/lidar/concatenated/pointcloud] does not appear to be published yet
+WARNING: topic [/perception/object_recognition/detection/objects] does not appear to be published yet
+--- rois0 (yolox ROI, 相机接线判定项) ---
+WARNING: topic [/perception/object_recognition/detection/rois0] does not appear to be published yet
+WARNING: topic [/perception/object_recognition/detection/rois1] does not appear to be published yet
+1794318375.602847 [0]       ros2: eno1: optional interface was not found.
+--- 地面分割输出(CUDA 化判定项) ---
+1794318387.929037 [0]       ros2: eno1: optional interface was not found.
+--- 聚类输出(无 map TF 也应活) ---
+1794318403.249383 [0]       ros2: eno1: optional interface was not found.
+=== [6] yolox 存活 ===
+0
+28
+=== [7] 台架验证脚本完成 ===
+=== [8] GR3D ===
