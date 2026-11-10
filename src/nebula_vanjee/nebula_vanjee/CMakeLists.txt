@@ -19,8 +19,43 @@ ament_target_dependencies(
   PUBLIC nebula_msgs rclcpp sensor_msgs std_msgs ament_index_cpp)
 
 if(VANJEE_BUILD_FULL_WRAPPER)
+  # ---------------------------------------------------------------------------
+  # agnocast 双路径发布开关（vanjee_points → pointcloud_raw_ex 感知输入跳；
+  # 缺省 OFF = 纯 DDS，行为与历史逐位一致）
+  #   编译期：colcon build --cmake-args -DEQM5_AGNOCAST=ON（或 env EQM5_AGNOCAST=1）
+  #   运行期：ENABLE_AGNOCAST=1（wrapper use_agnocast() 内部判定）
+  #   ⚠ 改动本开关后必须 rm -rf build/nebula_vanjee——票 08 实证：wrapper 导出
+  #     变化不触发下游重新 configure，不清缓存会用旧配置链接
+  #   仅完整 wrapper 接入（minimal 版保持最小依赖，上车保底形态不引 wrapper）
+  # ---------------------------------------------------------------------------
+  set(EQM5_AGNOCAST_DEFAULT OFF)
+  if(DEFINED ENV{EQM5_AGNOCAST} AND NOT "$ENV{EQM5_AGNOCAST}" STREQUAL "0")
+    set(EQM5_AGNOCAST_DEFAULT ON)
+  endif()
+  option(EQM5_AGNOCAST "编译 vanjee_points agnocast 发布路径（需 autoware_agnocast_wrapper）" ${EQM5_AGNOCAST_DEFAULT})
+
   # ROS wrapper component（完整版：诊断 + aw_points_ex + component 化）
   add_library(vanjee_ros_wrapper SHARED src/vanjee_ros_wrapper.cpp)
+
+  if(EQM5_AGNOCAST)
+    find_package(autoware_agnocast_wrapper REQUIRED)
+    find_package(agnocastlib REQUIRED)
+    # 接线姿势抄自上游 autoware_cuda_pointcloud_preprocessor（0.53 agnocast 使能构建）
+    target_include_directories(vanjee_ros_wrapper SYSTEM PRIVATE
+      ${autoware_agnocast_wrapper_INCLUDE_DIRS}
+      ${agnocastlib_INCLUDE_DIRS})
+    target_link_libraries(vanjee_ros_wrapper PRIVATE
+      ${agnocastlib_LIBRARIES} autoware_agnocast_wrapper agnocast)
+    # 裸名 -l 链接需要 lib 搜索路径（install 树 lib 与 share 同级）
+    target_link_directories(vanjee_ros_wrapper PRIVATE
+      ${autoware_agnocast_wrapper_DIR}/../../../lib
+      ${agnocastlib_DIR}/../../../lib)
+    # USE_AGNOCAST_ENABLED 放行 wrapper 头（其 publisher.hpp 全文在该宏内）；
+    # EQM5_AGNOCAST_ENABLED 是本仓自研传输工厂的门（vanjee_agnocast_transport.hpp）
+    target_compile_definitions(vanjee_ros_wrapper PRIVATE
+      EQM5_AGNOCAST_ENABLED=1 USE_AGNOCAST_ENABLED)
+    message(STATUS "nebula_vanjee: vanjee_points agnocast 发布路径已编译（运行期 ENABLE_AGNOCAST=1 启用）")
+  endif()
 
   target_include_directories(
     vanjee_ros_wrapper
@@ -45,8 +80,19 @@ if(VANJEE_BUILD_FULL_WRAPPER)
     sensor_msgs
     std_msgs)
 
-  rclcpp_components_register_node(vanjee_ros_wrapper PLUGIN "nebula::ros::VanjeeRosWrapper"
-                                  EXECUTABLE vanjee_ros_wrapper_node)
+  if(EQM5_AGNOCAST)
+    # wrapper 的 switchable main：agnocast 上下文初始化（wrapper init）+ 按
+    # ENABLE_AGNOCAST env 运行期切换 agnocast/rclcpp executor。宏在编译期读
+    # env 决定 agnocast 侧接线，故编译时临时置位（运行期仍由 launch 环境决定）
+    set(ENV{ENABLE_AGNOCAST} "1")
+    autoware_agnocast_wrapper_register_node(vanjee_ros_wrapper
+      PLUGIN "nebula::ros::VanjeeRosWrapper"
+      EXECUTABLE vanjee_ros_wrapper_node)
+    unset(ENV{ENABLE_AGNOCAST})
+  else()
+    rclcpp_components_register_node(vanjee_ros_wrapper PLUGIN "nebula::ros::VanjeeRosWrapper"
+                                    EXECUTABLE vanjee_ros_wrapper_node)
+  endif()
 endif()
 
 # Standalone packet inspector (no ROS dependencies)

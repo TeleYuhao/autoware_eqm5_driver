@@ -240,7 +240,7 @@ VanjeeRosWrapper::VanjeeRosWrapper(const rclcpp::NodeOptions & options)
   }
 
   publishers_.vanjee_points =
-    create_publisher<sensor_msgs::msg::PointCloud2>("vanjee_points", rclcpp::SensorDataQoS());
+    make_vanjee_points_publisher(this, "vanjee_points", rclcpp::SensorDataQoS());
   if (publish_aw_points) {
     publishers_.aw_points =
       create_publisher<sensor_msgs::msg::PointCloud2>("aw_points", rclcpp::SensorDataQoS());
@@ -368,7 +368,12 @@ void VanjeeRosWrapper::publish_pointcloud_callback(
   };
 
   if (publishers_.vanjee_points->get_subscription_count() > 0) {
-    publish_all(nebula::ros::to_ros_msg(*pointcloud), publishers_.vanjee_points);
+    // agnocast 双路径发布器：publish_from 内部按编译门/运行门选 shm loaned
+    // 就地填充或堆构造直发（vanjee_agnocast_transport.hpp）
+    auto msg = nebula::ros::to_ros_msg(*pointcloud);
+    msg.header.stamp = cloud_stamp;
+    msg.header.frame_id = frame_id_;
+    publishers_.vanjee_points->publish_from(msg);
   }
   if (publishers_.aw_points && publishers_.aw_points->get_subscription_count() > 0) {
     publish_all(

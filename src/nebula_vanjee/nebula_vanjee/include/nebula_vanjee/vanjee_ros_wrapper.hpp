@@ -31,6 +31,8 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/float64.hpp>
 
+#include "nebula_vanjee/vanjee_agnocast_transport.hpp"
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -128,7 +130,8 @@ private:
 
   struct Publishers
   {
-    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr vanjee_points;
+    // agnocast 双路径（DDS 缺省逐位一致；见 vanjee_agnocast_transport.hpp 头注释）
+    std::unique_ptr<PointCloudPublisher> vanjee_points;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr aw_points;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr aw_points_ex;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pointcloud_raw;
