@@ -1,0 +1,31 @@
+name: selftest
+# 三包纯逻辑 selftest 的 push 门禁（retro 2026-11-12：cb8cba2 曾带红集成断言落库，
+# 车端/开发机两侧推送均无任何检查接住）。
+# 覆盖：can_board_driver 协议编码、eqm5_ins570d 协议解析、eqm5_camera 纯逻辑+
+# 语法守卫+集成接线（后两者需 /opt/ros/humble，容器自带；libyuv 节 x64 自动跳过，
+# aarch64 专属验证仍以车机 selftest.sh 为准）。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    container:
+      image: ros:humble-ros-base
+    steps:
+      - name: 安装编译工具链与 git
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends build-essential git
+      - uses: actions/checkout@v4
+      - name: can_board_driver 协议自检（0x301 编码 + 0x303 保留位）
+        run: bash src/can_board_driver/selftest.sh
+      - name: eqm5_ins570d 协议自检（INS 解析 136 项断言）
+        run: bash src/eqm5_ins570d/selftest.sh
+      - name: eqm5_camera 纯逻辑自检（78 项 + 语法守卫 + 集成接线）
+        run: |
+          source /opt/ros/humble/setup.bash
+          bash src/eqm5_camera/selftest.sh

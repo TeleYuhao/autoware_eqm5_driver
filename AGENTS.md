@@ -58,6 +58,11 @@ source install/setup.bash
   push 前再 fetch（trig_fps/bringup 包/映射口径都曾并行变化，例见 2026-11-08 变基）
 - **提交卫生**：提交前核对 message 与暂存文件集一一对应；vendor 二进制
   （`camera_drive/lib`）出现未提交 diff 即还原
+- **push 门禁 = GitHub Actions 三包 selftest**（`.github/workflows/selftest.yml`，
+  retro 2026-11-12：车端提交曾带红集成断言落库无人接住；推 main / 开 PR 即跑）
+- **票面技术主张须核验**：票据/文档里"某库提供某接口"类主张，落票前必须 grep
+  vendored 头文件核验（接口面以仓内 `sdk/inc` 为准，不凭记忆——2026-11-12 票 28
+  教训：凭印象写"libyuv 一步直转"，提交前论证才发现接口不存在，当日判死）
 - **ROS include 禁全量 glob**：`-I/opt/ros/humble/include/*` 会让 `dds/features.h`
   遮蔽 glibc `features.h` 毒化特性宏——用精确包目录（范例
   `src/eqm5_camera/scripts/syntax_check.sh`）
@@ -157,9 +162,11 @@ source install/setup.bash
   `ls <票据目录> | sort -n | tail -1` 核对最新号再定号。
 - 容器内可 gdb（ptrace 可用）；独立进程节点用 `gdb -p <pid>` attach 捕获
   （`/tmp/bench_fusion_attach.sh` 模式），容器 launch 前缀罩不住独立节点。
-- 相机重编仅限 aarch64 车机：`cd camera_drive/demo && ./build.sh 4` → 产出 `demo/ros2_demo`；
-  链接前必须先 source ROS 环境（GNU ld 靠 `LD_LIBRARY_PATH` 解析 `ament_index_cpp`
-  等传递依赖，裸跑必 undefined reference 失败）
+- **相机驱动生产重编** = aarch64 车机容器内 `colcon build --packages-select eqm5_camera
+  --cmake-args -DCMAKE_BUILD_TYPE=Release`；`cd camera_drive/demo && ./build.sh 4` 只产出
+  **已废弃的 ros2_demo** 二进制（逻辑在 src/eqm5_camera，勿经此路径改生产代码——
+  2026-11-12 retro：本条旧文以现在时态误导过实现路由；其历史链接坑=先 source ROS，
+  GNU ld 靠 LD_LIBRARY_PATH 解析 ament 传递依赖）
 - **容器内 ROS CLI 诊断三件套**（2026-11-05 实训，跳过必得假象）：①
   `CYCLONEDDS_URI=` 清空（诊断时避免生产 xml 差异干扰；2026-11-02 起
   生产 xml 绑 `lo` + `eno1`(optional)，域控离车/未接线时自动收敛 lo，
