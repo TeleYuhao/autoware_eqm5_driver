@@ -38,3 +38,9 @@ v4l2-ctl -d /dev/video0 --stream-mmap --stream-count=5 --verbose
 判读：① 连续帧 timestamp 间隔稳定（触发模式下 ~33ms 对应 30Hz）；② 时间戳单调递增、数值为 monotonic 量级（TSC 硬件戳特征）；③ 多帧无跳变回退。三项达标 → 本票按"V4L2 化路径"立项（ros2_demo 采集层替换），A4 缺口作废。
 
 **2026-11-06 修正（用户质疑成立）：** "TZTEK 板不在森云载板支持列表"≠硬件不兼容——支持列表的真实含义是**现成 DT overlay 的覆盖范围**（逐载板 i2c/GPIO/供电布线）。GMSL 驱动组件拆解：sensor（OX03CC）与 deserializer（max9296）驱动为芯片级、与载板无关；tegra-video 框架为 NVIDIA 标准（TZTEK 板实测就是它）。故**森云驱动移植到 TZTEK 板是中等偏大但可行的工程**：sensor/deser 源码可在 TZTEK Orin 内核编译（JP6/R36 标准 API，symvers+syncconfig 已知流程），DT overlay 按"森云模板 + 反编译 TZTEK DTB 实际布线（8 路节点/camera_X_Y-power/camera_trigger 均在现行 DTB 内）"重写。决策树修正：V4L2 化仍为首选（90% 收益零内核风险）；**仅当 V4L2 buffer timestamp 实测不达标、需内核级触发锁存时，森云驱动移植升级为可行第二方案**（不再是"不推荐"）。
+
+**2026-11-12 增补（相机驱动性能盘点会话，拉取车端 1064e9b..cb8cba2 后）：**
+- **RT 根治实车数据强化 V4L2 化的"去 SDK"收益项**：libgeccam 内部 20+ 线程写死 SCHED_RR 90 饿死整机（rear 雷达 4.2Hz/concat 1.4Hz/负载 62 而 idle 21%），已在 cb8cba2 以"源码线程去 RT（EQM5_CAMERA_RT_PRIO 可恢复）+ rt_demote_watchdog.sh 每 2s 运行时降级 SDK 线程"**绕行**根治——但 watchdog 是持续轮询的攻防态，V4L2 化（弃 libgeaccam）才是结构终解：SDK 20+ 线程、RT 护航队、V4L2 采集模型限制（2 缓冲 + QBUF 立即归还的厂商 demo 所有权模型，重构即票 17 语境的"动采集层"）三个问题一次消失。注意：缓冲数常量本身在仓内 v4l2cam.cpp 可改（cb8cba2 就改过该文件），"冻结"的是采集模型而非文件
+- 时间戳收益口径不变：V4L2 buffer timestamp = VI 硬件捕获时刻（TSC 锚主机钟），落地方案可直接替代 CPLD 通路（A4 缺口维持作废）
+- 验证包与决策树维持 2026-11-06 补记口径，相机就位即跑（半小时出结论）
+- 关联票：perf-headroom 票 27（JPEG 送编解耦）是 vendor 层内短期加固，V4L2 化落地后随采集层替换一并退役；票 28（raw 直转）已因 vendored libyuv 无 YUY2→24bit 接口判死（wontfix 候选，票面有核验记录）
