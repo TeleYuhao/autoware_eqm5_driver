@@ -193,10 +193,17 @@ handlers = [e for e in ld.entities if isinstance(e, RegisterEventHandler)]
 check(len(nodes) == 1, f'camera 顶层应 1 个直起 Node（门后节点在 handler 里），实际 {len(nodes)}')
 check(all(n.node_executable == 'tztek_camera_node' for n in nodes),
       '节点可执行名应为 tztek_camera_node')
-check(len(procs) == 1 and len(handlers) == 1, '应有 1 个门进程 + 1 个事件处理器')
-gate = procs[0]
-gate_parts = flat_cmd(gate)
-check(isinstance(gate.condition, IfCondition), '门进程应挂 IfCondition(wait_gate)')
+check(len(handlers) == 1, f'应恰有 1 个事件处理器，实际 {len(handlers)}')
+# 进程按命令语义定位而非计数：授时门 + RT 降级守卫（cb8cba2 引入，可共存）
+gate = next((p for p in procs if flat_cmd(p)[0].endswith('timesync_gate.sh')), None)
+check(gate is not None, '应有授时门进程（timesync_gate.sh）')
+check(any(flat_cmd(p)[0].endswith('rt_demote_watchdog.sh') for p in procs),
+      '应有 RT 降级守卫进程（rt_demote_watchdog.sh）')
+if gate is not None:
+    gate_parts = flat_cmd(gate)
+    check(isinstance(gate.condition, IfCondition), '门进程应挂 IfCondition(wait_gate)')
+    check(gate_parts[0].endswith('timesync_gate.sh'), '门命令应为 timesync_gate.sh')
+    check(len(gate_parts) == 4, f'门实参应为 <脚本> <日志> <超时> <阈值> 4 段，实际 {len(gate_parts)}')
 check(any(isinstance(n.condition, UnlessCondition) for n in nodes),
       '直起节点应挂 UnlessCondition(wait_gate)')
 check(type(handlers[0].event_handler).__name__ == 'OnProcessExit',
@@ -205,8 +212,6 @@ after = sub_entities(handlers[0])
 check(len(after) == 1 and isinstance(after[0], Node) and
       after[0].node_executable == 'tztek_camera_node',
       '门放行后应恰好起 1 个相机节点')
-check(gate_parts[0].endswith('timesync_gate.sh'), '门命令应为 timesync_gate.sh')
-check(len(gate_parts) == 4, f'门实参应为 <脚本> <日志> <超时> <阈值> 4 段，实际 {len(gate_parts)}')
 env_text = deep_text(nodes[0].additional_env)
 check('LD_LIBRARY_PATH' in env_text, '节点环境应注入 LD_LIBRARY_PATH')
 for frag in ('sdk/lib', 'sensorlib', 'codec_so'):
