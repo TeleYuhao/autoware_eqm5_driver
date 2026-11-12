@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <math.h>
 #include <time.h>
 #include <assert.h>
@@ -541,24 +542,32 @@ bool CV4l2Cam::initDevice()
 
 void CV4l2Cam::GrabRoutine()
 {
-        // 获取线程的底层句柄
-        pthread_t nativeHandle = pthread_self();
-        // 创建线程属性对象
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        // 设置线程调度策略为RR类型
-        pthread_attr_setschedpolicy(&attr, SCHED_RR);
-        // 创建线程参数对象
-        struct sched_param param;
-        param.sched_priority = 90;
-        // 设置线程调度参数
-        pthread_attr_setschedparam(&attr, &param);
-        // 设置线程属性
-        pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
-        // 修改线程的调度属性
-        pthread_setschedparam(nativeHandle, SCHED_RR, &param);
-        // 销毁线程属性对象
-        pthread_attr_destroy(&attr);
+        // 2026-11-11 实车实证: SCHED_RR 90 会饿死整机普通调度(雷达驱动/DDS
+        // 突发式成批跑, rear 4.2Hz/负载62), 同 tztek_camera_node.cpp。
+        // 默认 SCHED_OTHER; 确需 RT 设 EQM5_CAMERA_RT_PRIO=1..99(旧版=90)。
+        const char * rt_env = getenv("EQM5_CAMERA_RT_PRIO");
+        const int rt_prio = rt_env ? atoi(rt_env) : 0;
+        if (rt_prio > 0)
+        {
+                // 获取线程的底层句柄
+                pthread_t nativeHandle = pthread_self();
+                // 创建线程属性对象
+                pthread_attr_t attr;
+                pthread_attr_init(&attr);
+                // 设置线程调度策略为RR类型
+                pthread_attr_setschedpolicy(&attr, SCHED_RR);
+                // 创建线程参数对象
+                struct sched_param param;
+                param.sched_priority = rt_prio;
+                // 设置线程调度参数
+                pthread_attr_setschedparam(&attr, &param);
+                // 设置线程属性
+                pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+                // 修改线程的调度属性
+                pthread_setschedparam(nativeHandle, SCHED_RR, &param);
+                // 销毁线程属性对象
+                pthread_attr_destroy(&attr);
+        }
 
         while (m_bRunning)
         {

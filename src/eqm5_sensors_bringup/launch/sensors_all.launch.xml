@@ -19,6 +19,10 @@
 
   时序提示: 上车建议先 sync_host_clock:=true 让授时步进完成后再挂其余传感器;
   步进跳钟瞬间的 TF/时间跳变会被其他节点观测到(见 docs/ins570d-授时与时基统一方案.md)。
+
+  雷达默认不启(2026-11-11 实证): 当前栈 perception_mode:=lidar,
+  /sensing/radar/* 订阅者恒 0,socket_can_receiver + 2x ars408 ≈ 27% CPU 纯死重;
+  切 lidar_radar_fusion 时加 radar:=true 开回。
 -->
 <launch>
   <arg name="sync_host_clock" default="false"
@@ -26,6 +30,8 @@
   <arg name="sync_step_threshold_ms" default="200" description="步进阈值,与 INS 节点默认对齐"/>
   <arg name="ins_serial_port" default="/dev/ttysWK1"/>
   <arg name="ins_baudrate" default="115200"/>
+  <arg name="radar" default="false"
+       description="毫米波链(socket_can_receiver + 2x ars408)。默认 false:lidar 模式无人消费(2026-11-11 订阅者=0 实证),省 ~27% CPU"/>
   <arg name="radar_can_interface" default="can1" description="毫米波所在 SocketCAN 口(2026-10-22 实测 can1)"/>
 
   <!-- 4x LiDAR(760 前/后 + 750 左/右),话题 /sensing/lidar/<n>/pointcloud_raw_ex
@@ -33,10 +39,13 @@
        相对写法在 Autoware 栈内启动时会被顶层 sensing 叠成 /sensing/sensing/... ) -->
   <include file="$(find-pkg-share nebula_vanjee)/launch/vanjee_eqm5_all.launch.xml"/>
 
-  <!-- 2x ARS408(前/后),话题 /sensing/radar/<n>/objects + /scan,中间话题 /sensing/radar/can_raw -->
-  <include file="$(find-pkg-share pe_ars408_ros)/launch/ars408.launch.py">
-    <arg name="can_interface" value="$(var radar_can_interface)"/>
-  </include>
+  <!-- 2x ARS408(前/后),话题 /sensing/radar/<n>/objects + /scan,中间话题 /sensing/radar/can_raw。
+       radar 开关见顶部说明,默认 false(2026-11-11 起 lidar 模式下无人消费) -->
+  <group if="$(var radar)">
+    <include file="$(find-pkg-share pe_ars408_ros)/launch/ars408.launch.py">
+      <arg name="can_interface" value="$(var radar_can_interface)"/>
+    </include>
+  </group>
 
   <!-- INS570D(时基基准/定位输入),话题 /sensing/imu/imu_data /sensing/gnss/fix /sensing/imu/twist -->
   <include file="$(find-pkg-share eqm5_ins570d)/launch/ins570d.launch.py">

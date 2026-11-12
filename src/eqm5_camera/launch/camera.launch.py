@@ -67,6 +67,10 @@ def generate_launch_description():
             get_package_share_directory('eqm5_ins570d'), 'tools', 'timesync_gate.sh')
     except PackageNotFoundError:
         gate_script = 'timesync_gate.sh'
+    # SDK RT 线程降级守卫(2026-11-11): libgeccam 内部 20+ SCHED_RR 90 线程
+    # 实车实证饿死整机普通调度,守卫每 2s 把进程内 RR/FIFO 线程降为 SCHED_OTHER
+    rt_watchdog = os.path.join(
+        get_package_share_directory('eqm5_camera'), 'scripts', 'rt_demote_watchdog.sh')
 
     declarations = [
         DeclareLaunchArgument('mask', default_value='223',
@@ -88,6 +92,9 @@ def generate_launch_description():
                               description='授时门超时秒数（0 = 立即放行，等效旧 TIMESYNC_GATE=skip）'),
         DeclareLaunchArgument('gate_threshold_ms', default_value='200',
                               description='授时门收敛阈值 ms（与 INS sync_step_threshold_ms 对齐）'),
+        DeclareLaunchArgument('rt_watchdog', default_value='true',
+                              description='SDK RT 线程降级守卫(libgeccam 的 RR90 线程会饿死整机调度,'
+                                          '见 scripts/rt_demote_watchdog.sh 头注);设 EQM5_CAMERA_RT_PRIO 时守卫自动退避'),
     ]
 
     gate = ExecuteProcess(
@@ -99,12 +106,18 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('wait_gate')),
     )
 
+    watchdog = ExecuteProcess(
+        cmd=[rt_watchdog],
+        output='screen',
+        condition=IfCondition(LaunchConfiguration('rt_watchdog')),
+    )
+
     # wait_gate=false：直接起；wait_gate=true：授时门进程退出（放行/超时）后起
     node_direct = _make_camera_node(condition=UnlessCondition(LaunchConfiguration('wait_gate')))
     node_after_gate = _make_camera_node()
 
     return LaunchDescription(
         declarations +
-        [gate, node_direct,
+        [gate, watchdog, node_direct,
          RegisterEventHandler(OnProcessExit(target_action=gate, on_exit=[node_after_gate]))]
     )

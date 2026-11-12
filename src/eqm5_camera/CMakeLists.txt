@@ -124,6 +124,8 @@ set_target_properties(tztek_camera_node PROPERTIES
 install(TARGETS tztek_camera_node DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY sdk/lib DESTINATION share/${PROJECT_NAME}/sdk)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+# scripts 随包安装(rt_demote_watchdog.sh 由 camera.launch.py 拉起),保留可执行位
+install(DIRECTORY scripts/ DESTINATION share/${PROJECT_NAME}/scripts USE_SOURCE_PERMISSIONS)
 install(DIRECTORY include/ DESTINATION include)
 
 ament_package()

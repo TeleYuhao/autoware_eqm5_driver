@@ -2,11 +2,11 @@
 """
 EQM5 全传感器一键启动（start_all_sensors.sh 的 ros2 launch 替代，见 ADR-0001）。
 
-编排与旧脚本一致（无参数全启口径）：
+编排与旧脚本一致（2026-11-11 起 radar/can 默认不启，见各自参数说明）：
   1. INS 最先启动（sync_host_clock:=true，把主机钟步进校到 GPS），
      输出 tee 到 ins_log 供授时门监看；
   2. 授时门（timesync_gate.sh）等待步进/收敛放行，超时告警放行不阻塞出车；
-  3. 门放行后启动 camera / lidar / radar / can，其余传感器不跨越时钟步进。
+  3. 门放行后启动 camera / lidar（radar/can 需显式 :=true），其余传感器不跨时钟步进。
 
 回滚旧启动行为（不等门、不下发步进）：
   ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_sync_host_clock:=false gate_timeout_s:=0
@@ -38,13 +38,14 @@ from launch.actions import (
     IncludeLaunchDescription,
     RegisterEventHandler,
 )
+from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import AnyLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
 
-def _include(pkg, launch_file, arguments=None):
+def _include(pkg, launch_file, arguments=None, condition=None):
     # AnyLaunchDescriptionSource：按目标文件后缀自动分发前端（XML/py/yaml）。
     # 此前用 PythonLaunchDescriptionSource 把 .xml 当 Python 源码解析——
     # SyntaxError: invalid character '（' (U+FF08)，2026-11-10 实车首跑实证
@@ -52,6 +53,7 @@ def _include(pkg, launch_file, arguments=None):
         AnyLaunchDescriptionSource(
             PathJoinSubstitution([FindPackageShare(pkg), 'launch', launch_file])),
         launch_arguments=(arguments or {}).items(),
+        condition=condition,
     )
 
 
@@ -77,6 +79,15 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_format', default_value='jpeg'),
         DeclareLaunchArgument('can_mode', default_value='0',
                               description='底盘模式：0 自动驾驶 / 1 纵向标定 / 2 横向标定'),
+        # 2026-11-11 实证: lidar 感知模式下 /sensing/radar/* 订阅者恒 0,
+        # 三件套(socket_can_receiver + 2x ars408) ≈ 27% CPU 纯死重;
+        # 切 lidar_radar_fusion 时 radar:=true 开回
+        DeclareLaunchArgument('radar', default_value='false',
+                              description='毫米波链(默认 false,无人消费)'),
+        # 2026-11-11 实证: 与 Autoware 栈(launch_vehicle_interface:=true)同开
+        # 会双开 can_board_driver;栈在跑时保持 false,由栈 vehicle 层负责
+        DeclareLaunchArgument('can', default_value='false',
+                              description='底盘 CAN(默认 false;栈在跑时勿开)'),
     ]
 
     # INS 经 bash | tee 落一份稳定路径日志：授时门按文件监看步进/收敛行（旧 sensor_logs/ins.log 的等价物）
@@ -106,10 +117,11 @@ def generate_launch_description():
             'wait_gate': 'false',  # 门已在本层等过，组件直接起
         }),
         _include('nebula_vanjee', 'vanjee_eqm5_all.launch.xml'),
-        _include('pe_ars408_ros', 'ars408.launch.py'),
+        _include('pe_ars408_ros', 'ars408.launch.py',
+                 condition=IfCondition(LaunchConfiguration('radar'))),
         _include('can_board_driver', 'can_board_driver.launch.py', {
             'control_mode': LaunchConfiguration('can_mode'),
-        }),
+        }, condition=IfCondition(LaunchConfiguration('can'))),
     ]
 
     return LaunchDescription(

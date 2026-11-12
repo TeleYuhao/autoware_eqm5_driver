@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -398,17 +399,25 @@ int main(int argc, char ** argv)
 
   rclcpp::init(argc, argv);
 
-  // 主线程 RR 调度（自旧版原样保留；无调度权限时静默跳过，不阻塞启动）
-  pthread_t native_handle = pthread_self();
-  pthread_attr_t attr;
-  pthread_attr_init(&attr);
-  pthread_attr_setschedpolicy(&attr, SCHED_RR);
-  struct sched_param param;
-  param.sched_priority = 90;
-  pthread_attr_setschedparam(&attr, &param);
-  pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
-  pthread_setschedparam(native_handle, SCHED_RR, &param);
-  pthread_attr_destroy(&attr);
+  // 调度策略: 2026-11-11 实车实证 SCHED_RR 90 会把整机普通进程(雷达驱动/DDS/
+  // 感知容器)饿成突发式成批调度——rear 雷达 4.2Hz、concat 1.4Hz、负载 62 而
+  // idle 仍有 21%(排队而非算力不足)。默认改回 SCHED_OTHER;确需 RT 时设
+  // 环境变量 EQM5_CAMERA_RT_PRIO=1..99 恢复(旧版行为=90)。失败静默跳过。
+  if (const char * rt_env = std::getenv("EQM5_CAMERA_RT_PRIO")) {
+    const int rt_prio = std::atoi(rt_env);
+    if (rt_prio > 0) {
+      pthread_t native_handle = pthread_self();
+      pthread_attr_t attr;
+      pthread_attr_init(&attr);
+      pthread_attr_setschedpolicy(&attr, SCHED_RR);
+      struct sched_param param;
+      param.sched_priority = rt_prio;
+      pthread_attr_setschedparam(&attr, &param);
+      pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+      pthread_setschedparam(native_handle, SCHED_RR, &param);
+      pthread_attr_destroy(&attr);
+    }
+  }
 
   reset_power();  // 初始化时重置相机电源，确保硬件就绪
 
