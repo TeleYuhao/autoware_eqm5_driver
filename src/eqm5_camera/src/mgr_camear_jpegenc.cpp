@@ -48,9 +48,7 @@ CMgrCameraJpegEnc::CMgrCameraJpegEnc(
 
 CMgrCameraJpegEnc::~CMgrCameraJpegEnc()
 {
-  destroyHandle();
-  delete[] m_pYuv;
-  m_pYuv = nullptr;
+  shutdown();
 }
 
 /* 创建 JPEG 编码器句柄（参数与旧版一致：实时编码、GPU0、质量 75） */
@@ -78,22 +76,45 @@ bool CMgrCameraJpegEnc::createHandle()
 
 bool CMgrCameraJpegEnc::Init()
 {
-  m_pYuv = new unsigned char[m_dwWidth * m_dwHeight * 3 / 2];
-  if (m_pYuv == nullptr) {
-    debug_err("alloc yuv buffer failed.\n");
+  m_slots.resize(kSlotCount);
+  const size_t yuv_len = static_cast<size_t>(m_dwWidth) * m_dwHeight * 3 / 2;
+  for (auto & slot : m_slots) {
+    slot.yuv.resize(yuv_len);
+  }
+
+  if (!createHandle()) {
     return false;
   }
-  return createHandle();
+
+  // 编码线程默认 SCHED_OTHER（刻意不设 RT，与 cb8cba2 相机 RT 治理口径一致）
+  m_encThread = std::thread(&CMgrCameraJpegEnc::EncRoutine, this);
+  return true;
 }
 
 bool CMgrCameraJpegEnc::Release()
 {
-  return destroyHandle();
+  shutdown();
+  return true;
 }
 
 /*
- * 保存图像帧（采集回调线程调用）：限流 → YUY2→I420（编码器要求）→ 送硬件编码。
- * pData 为 YUY2 格式；采集缓冲在回调返回后即被复用，转换在本函数内同步完成。
+ * 停帧池（take 立即返回 -1，在途帧弃置）→ join 编码线程 → 销毁句柄。
+ * 顺序不可换：编码线程正在 InputData 时销毁句柄是崩溃路径。
+ * 幂等：Release() 与析构都会走到，二次调用为空操作。
+ */
+void CMgrCameraJpegEnc::shutdown()
+{
+  m_pool.stop();
+  if (m_encThread.joinable()) {
+    m_encThread.join();
+  }
+  destroyHandle();
+}
+
+/*
+ * 保存图像帧（采集回调线程调用）：限流 → 取槽 → YUY2→I420 入槽（有界、
+ * 锁外——槽位独占）→ 入就绪队列即返回。送编码由编码线程异步完成。
+ * pData 为 YUY2 格式；采集缓冲在回调返回后即被复用，转换在本函数内完成。
  */
 bool CMgrCameraJpegEnc::Save(
   int n_chan, struct timespec st_time, int n_width, int n_height,
@@ -110,21 +131,57 @@ bool CMgrCameraJpegEnc::Save(
     return true;
   }
 
-  std::lock_guard<std::mutex> lock(m_mutex);  // 保护 YUV 转换与送编码
-
-  libyuv::YUY2ToI420(
-    p_data, 2 * n_width,                                       // YUY2 数据及步长
-    m_pYuv, n_width,                                           // Y 分量
-    m_pYuv + n_width * n_height, n_width / 2,                  // U 分量
-    m_pYuv + 5 * n_width * n_height / 4, n_width / 2,          // V 分量
-    n_width, n_height);
-
-  if (JPEGENC_InputData(m_pEncHandle, m_pYuv, n_width * n_height * 3 / 2) < 0) {
-    debug_err("JPEGENC_InputData failed\n");
+  // 分辨率与构造不符说明槽尺寸不匹配，拒绝（防越界写）
+  if (n_width != m_dwWidth || n_height != m_dwHeight) {
+    debug_err("jpeg Save size %dx%d != init %dx%d, drop\n", n_width, n_height, m_dwWidth, m_dwHeight);
     return false;
   }
-  m_qFrameTs.push(st_time);  // 时间戳入队，与编码回调同序弹出
+
+  const int idx = m_pool.try_acquire();
+  if (idx < 0) {
+    // 帧池满 = 编码线程跟不上，丢本帧保已入队帧的时序（限频日志防刷屏）
+    ++m_nDropped;
+    if (m_nDropped == 1 || m_nDropped % 100 == 0) {
+      debug_warn("chan[%d] jpeg pool full, dropped %ld frame(s)\n", m_dwChan, m_nDropped);
+    }
+    return true;
+  }
+
+  JpegSlot & slot = m_slots[idx];
+  libyuv::YUY2ToI420(
+    p_data, 2 * n_width,                                       // YUY2 数据及步长
+    slot.yuv.data(), n_width,                                  // Y 分量
+    slot.yuv.data() + n_width * n_height, n_width / 2,         // U 分量
+    slot.yuv.data() + 5 * n_width * n_height / 4, n_width / 2, // V 分量
+    n_width, n_height);
+  slot.ts = st_time;
+
+  m_pool.submit(idx);
   return true;
+}
+
+/*
+ * 编码线程主体：出队 → 送硬件编码 → 成功则 ts 入 FIFO（编码回调同序弹出）
+ * → 还槽。InputData 失败的帧无回调消费对应 ts，不入队（FIFO 不错位）。
+ *
+ * 锁序与旧版严格一致：m_mutex 横跨 InputData 与 push——SDK 回调可能在
+ * InputData 返回前就触发，若 push 前不挡住回调，其会弹空队（静默丢发布）
+ * 或弹出前帧 ts（全链错位一帧）。采集线程已不碰此锁，持锁跨 SDK 调用
+ * 无反压代价。
+ */
+void CMgrCameraJpegEnc::EncRoutine()
+{
+  const int yuv_len = static_cast<int>(static_cast<size_t>(m_dwWidth) * m_dwHeight * 3 / 2);
+  int idx;
+  while ((idx = m_pool.take()) >= 0) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (JPEGENC_InputData(m_pEncHandle, m_slots[idx].yuv.data(), yuv_len) < 0) {
+      debug_err("JPEGENC_InputData failed\n");
+    } else {
+      m_qFrameTs.push(m_slots[idx].ts);  // 时间戳入队，与编码回调同序弹出
+    }
+    m_pool.recycle(idx);
+  }
 }
 
 bool CMgrCameraJpegEnc::destroyHandle()

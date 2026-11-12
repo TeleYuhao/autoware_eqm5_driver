@@ -193,7 +193,7 @@ source install/setup.bash
   `UpdateData/Reset` 模式，节点层不直接拼字节
 - 自定义话题类型统一用 `common_msgs_humble`，不要在驱动包内另建 msg
 - `eqm5_camera` 的 `include/eqm5_camera/` 纯逻辑头（camera_naming / frame_gate /
-  stamp_offset）必须保持**无 ROS、无第三方依赖**——这是 selftest.sh 能脱离
+  frame_pool / stamp_offset）必须保持**无 ROS、无第三方依赖**——这是 selftest.sh 能脱离
   colcon 独立 g++ 编译的前提（同 ins570d_protocol 惯例）
 - Autoware 语义映射（档位枚举、踏板↔加速度、方向盘↔轮胎角、灯光位）一律放
   `eqm5_vehicle_interface` 桥接层，`can_board_driver` 保持厂商协议语义不动

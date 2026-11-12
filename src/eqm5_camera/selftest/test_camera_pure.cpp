@@ -8,12 +8,14 @@
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 #include "eqm5_camera/camera_intrinsics.h"
 #include "eqm5_camera/camera_naming.h"
 #include "eqm5_camera/stamp_offset.h"
 #include "frame_gate.hpp"
+#include "frame_pool.hpp"
 
 static int g_total = 0;
 static int g_failed = 0;
@@ -177,6 +179,72 @@ static void test_stamp_offset()
   CHECK(eqm5_camera::resolve_stamp_offset_ns(0) == 0);
 }
 
+static void test_frame_pool()
+{
+  using eqm5_camera::FramePool;
+
+  // 构造后全空闲：倒序入列使槽 0 先被取（与 raw 链 inline 帧池同款）
+  {
+    FramePool pool(3);
+    CHECK(pool.try_acquire() == 0);
+    CHECK(pool.try_acquire() == 1);
+    CHECK(pool.try_acquire() == 2);
+    CHECK(pool.try_acquire() == -1);  // 池满 = 调用方丢帧
+  }
+
+  // FIFO：同序进出，不乱序
+  {
+    FramePool pool(2);
+    const int a = pool.try_acquire();
+    const int b = pool.try_acquire();
+    pool.submit(a);
+    pool.submit(b);
+    CHECK(pool.take() == a);
+    CHECK(pool.take() == b);
+  }
+
+  // recycle 归还后槽可复用
+  {
+    FramePool pool(1);
+    const int a = pool.try_acquire();
+    CHECK(pool.try_acquire() == -1);
+    pool.submit(a);
+    CHECK(pool.take() == a);
+    pool.recycle(a);
+    CHECK(pool.try_acquire() == a);
+  }
+
+  // 空池阻塞 take：submit 在别的线程唤醒
+  {
+    FramePool pool(1);
+    const int a = pool.try_acquire();
+    std::thread writer([&]() {pool.submit(a);});
+    CHECK(pool.take() == a);
+    writer.join();
+    pool.recycle(a);
+  }
+
+  // stop 唤醒阻塞中的 take 并使其返回 -1；此后 take 恒 -1
+  {
+    FramePool pool(1);
+    std::thread stopper([&]() {pool.stop();});
+    CHECK(pool.take() == -1);
+    stopper.join();
+    CHECK(pool.take() == -1);
+  }
+
+  // stop 后 submit 的帧被弃（take 不再出队），不崩溃
+  {
+    FramePool pool(1);
+    pool.stop();
+    const int a = pool.try_acquire();  // 槽调度仍自洽
+    CHECK(a >= 0);
+    pool.submit(a);
+    CHECK(pool.take() == -1);
+    pool.recycle(a);
+  }
+}
+
 static void test_intrinsics()
 {
   CHECK(sizeof(g_CamIntrinsics) / sizeof(g_CamIntrinsics[0]) == 7);
@@ -202,6 +270,7 @@ int main(int argc, char ** argv)
   test_topics();
   test_scan_port_ids(argv[1]);
   test_frame_gate();
+  test_frame_pool();
   test_stamp_offset();
   test_intrinsics();
 
