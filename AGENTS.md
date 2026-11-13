@@ -129,9 +129,11 @@ source install/setup.bash
   ENABLE_AGNOCAST=1 构建法已在票 17 固化；**cuda_blackboard 切勿带该宏重编**
   （带宏会把输出发布跌落为 GPU→host 全消息拷贝路径）。
 
-### 台架纪律（宿主 /home/nvidia/ 脚本，容器内执行）
+### 台架纪律（宿主 `~/bench/` 脚本，容器内执行）
 
-- `bench_fullstack_053.sh`（全栈 240s 生产验证标准件）、
+- 台架/计量脚本 **2026-11-13 起统一归置 `~/bench/`**（勿再散落 `~/` 根；
+  旧票据里的 `/home/nvidia/*.sh` 路径现均在 `~/bench/` 下）：
+  `bench_fullstack_053.sh`（全栈 240s 生产验证标准件）、
   `l1_sensing_replay.sh`（单链计费）、`bench_ab_v27.sh`（同日 A/B 双跑）。
 - 清场 `pkill -f` 模式勿匹配自身脚本名（2026-11-07：脚本名含 "gdb" 被
   `pkill -f "[g]db"` 自杀，首版融合台架 0 字节静默死）。
@@ -150,7 +152,7 @@ source install/setup.bash
   只在检测链断粮前提下成立；"centerpoint_tiny 降型"被 onnx 字节数否决——
   变体判别看文件字节/内容，不看名字）。检测链活性判定：栈日志
   `grep -c "Fail to preprocess"`（>0 = CenterPoint 在逐帧跳过）。
-- **台架检测链标准形态 = `/home/nvidia/meter_budget.sh`**（2026-11-10 六轮
+- **台架检测链标准形态 = `~/bench/meter_budget.sh`**（2026-11-10 六轮
   收敛，勿再手拼）：sim_time+bag --clock+localization 开+vehicle_interface
   关+静态 map→base_link TF+合成初始位姿。缺静态 TF 时 CenterPoint 静默
   零推理（0.53 稠密化以 map 为世界系），预算基线见
@@ -294,7 +296,7 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   已备份 `~/tztek_kernel.config`）在子树里 `make syncconfig` 重生成
   autoconf.h——**只换 symvers 不对齐 config 会静默产生内存破坏**
   （device_create 失败即症状，2026-11-05 agnocast 实证）。参考
-  `~/fix_agnocast_v2.sh` 与零拷贝票 08
+  `~/bench/fix_agnocast_v2.sh` 与零拷贝票 08
 - **`autoware_agnocast_wrapper` 构建规则（2026-11-05 实训）**：本 checkout
   的 agnocast 支持只有半套（感知侧订阅 wrapper 齐全，传感侧发布方缺失），
   ENABLE_AGNOCAST=1 重编下游会产生 agnocast-only 输入订阅 → 感知点云链
