@@ -4,9 +4,13 @@
 `camera_drive/demo` 的 `ros2_demo` 重构而来（迁移背景与决策见
 `docs/adr/0001-*.md` 与 `camera_drive/camera_drive_ros2_修改说明.md`）。
 
-- **单节点** `tztek_camera_node`：7 对 `image + camera_info` publisher，
-  采集/发布线程模型与旧版一致（重转换与 DDS 发布不在采集回调线程——
-  tegra VI 停帧教训，见 `src/mgr_camera_raw.h` 头注释）
+- **单节点** `tztek_camera_node`：7 对 `image + camera_info` publisher。
+  线程模型（票 27 解耦改造，2026-11-12）：**采集回调只做限流 + YUY2→I420
+  转换入帧池**（`include/eqm5_camera/frame_pool.hpp`，有界、满丢本帧保时序），
+  **JPEG 送编由独立编码线程异步完成**，DDS 发布也不在采集回调线程——
+  V4L2 仅 2 块 DMA 缓冲，`JPEGENC_InputData` 编码器忙时可阻塞，留在采集
+  线程会反压 VI overrun 静默停帧（前科 `camera_drive_ros2_修改说明.md` §6.2；
+  raw 链线程口径见 `src/mgr_camera_raw.h` 头注释）
 - 话题按 Autoware 规范：`/sensing/camera/camera_0N/image/compressed`（jpeg，缺省）、
   `/sensing/camera/camera_0N/image_raw`（raw rgb8 直喂）、`.../camera_info`
 - frame_id `camera_0N_optical_link`；内参硬编码于
@@ -21,8 +25,9 @@
 # 1. 一次性系统准备（设备权限 udev + tz_gpio 授权 + i2c-mux 模块；重启后持续生效）
 sudo bash src/eqm5_camera/scripts/setup_env.sh
 
-# 2. 编译（车机 aarch64）
-colcon build --symlink-install && source install/setup.bash
+# 2. 编译（车机 aarch64；Release 必带，colcon 默认空 build type = -O0）
+colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release \
+  --packages-select eqm5_camera && source install/setup.bash
 
 # 3. 启动（缺省 = 旧命令 ./tztek_camera.sh ros2 223 10 的等价行为）
 ros2 launch eqm5_camera camera.launch.py
@@ -59,6 +64,20 @@ ros2 launch eqm5_camera camera.launch.py format:=raw      # raw rgb8 直喂
   旧 `camera_drive` demo（camera_demo/rtsp 等）仍走 `tztek_camera.sh`
   自带的 `/usr/lib` 拷贝逻辑，互不影响。
 - 节点启动有设备权限预检：`/dev/video*` 不可写会打印 setup_env.sh 指引。
+
+## RT 调度护航（2026-11-11 实车根治）
+
+TZTEK `libgeccam` 内部 20+ 线程写死 `SCHED_RR 90` 独占实时调度，普通进程
+（rear 雷达 4.2Hz / concat 1.4Hz / 负载 62-85 而 idle 仍 21%）被饿成突发式
+成批调度。处置（`cb8cba2`）：
+
+- **自家线程去 RT**：节点线程默认 `SCHED_OTHER`；env
+  `EQM5_CAMERA_RT_PRIO=1..99` 可恢复旧版 RT 优先级（如 `=90`）
+- **`scripts/rt_demote_watchdog.sh` 守卫**：每 2s 扫描 SDK 进程内残余
+  RR/FIFO 线程并降级为 `SCHED_OTHER`；`camera.launch.py` **默认拉起**该
+  守卫，设了 `EQM5_CAMERA_RT_PRIO` 时自动退避（尊重显式 RT 选择）
+- 全开形态实车验证：RR 线程 = 0，7 路相机满帧 9.7~9.9 Hz，雷达恢复
+  8.3~9.1 Hz 平滑到达
 
 ## 授时门（可选前置）
 
@@ -114,3 +133,6 @@ YUY2→I420→rgb8 两步（与旧版逐位一致）。
 4. 上车验收清单：出图实景终验 camera_0N 物理对应（必要时调内参表行序）；raw 模式 ≥60s 长稳
    重点观察第 8~10s 是否停帧（`ros2 topic hz`）；重启后免 sudo 直起（udev 生效）；
    `ros2 topic hz /sensing/camera/camera_01/image/compressed` ≈ fps_cap。
+5. 票 27（JPEG 送编解耦）车机验收项：与旧版 jpeg 输出 md5 一致、7 路 10Hz
+   满帧、1h 长稳无停帧、Ctrl-C 关停干净（stop→join→destroyHandle 幂等）——
+   随下次车机窗口执行。

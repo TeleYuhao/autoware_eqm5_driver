@@ -57,13 +57,22 @@ official_driver/
 # ROS 包（车机或 x86 humble 环境均可）
 cd official_driver
 source /opt/ros/humble/setup.bash
-colcon build --symlink-install
+colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.bash
 
 # 相机包（TZTEK SDK vendored 于包内，仅 aarch64 车机编译；x64 开发机自动跳过）：
 # 整仓 colcon build 已包含；单包重编：
-colcon build --symlink-install --packages-select eqm5_camera
+colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release --packages-select eqm5_camera
 ```
+
+> ⚠️ **必带 `-DCMAKE_BUILD_TYPE=Release`**：colcon 构建类型默认空 = -O0 无优化
+> 运行（2026-11-10 文档对齐审计实证：车机 driver/description 两树曾整树空
+> build type，传感驱动全量无优化运行）。车机（Jetson）整仓编译在
+> `autoware-eqm5` 容器内做（宿主仓库挂载为容器 `/home/eqm5/driver`）：
+> `docker exec autoware-eqm5 bash -c 'source /opt/ros/humble/setup.bash && cd /home/eqm5/driver && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release'`。
+> 容器以 root 运行，`build/ install/ log/` 为 root 属主属正常，宿主机普通
+> 用户直编会权限拒绝。容器内无 `/opt/autoware`，消息层靠仓内 vendored 包
+> （`eqm5_vehicle_interface` 全量可编、无需 skip）。
 
 > `eqm5_vehicle_interface` 是仓库内唯一依赖 Autoware 消息层
 > （`autoware_control_msgs`/`autoware_vehicle_msgs`）的包：X1 上先
@@ -71,7 +80,7 @@ colcon build --symlink-install --packages-select eqm5_camera
 > `~/Code/Autoware_tools/autoware_msgs_prebuilt` 预编译层，纯传感器环境可
 > `--packages-skip eqm5_vehicle_interface`，详见包内 README。
 
-编译前可先跑两个无 ROS 依赖的协议自检（可选）：
+编译前可先跑无 ROS 依赖的协议自检（可选，g++ 即可跑）：
 
 ```bash
 bash src/can_board_driver/selftest.sh    # 0x301/0x303 编码自测
@@ -80,13 +89,18 @@ bash src/ars408_driver/selftest.sh       # ARS408 官方解析器合成帧自测
 bash src/eqm5_camera/selftest.sh         # 相机六段守卫（纯逻辑/字节序/语法/接线/树清洁/口径 lint）
 ```
 
+> **push 门禁**：推 main / 开 PR 即触发 GitHub Actions（`.github/workflows/selftest.yml`）
+> 在 `ros:humble-ros-base` 容器跑 can/ins/camera 三包 selftest，红则门禁拦截
+> （2026-11-12 retro：车端提交曾带红集成断言落库无人接住）。
+
 ## 一键启动
 
 **标准入口（ADR-0001：bash 编排已退役，统一 ros2 launch）**：
 
 ```bash
 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py
-# 编排 = INS 先启(输出 tee /tmp/eqm5_ins.log) → 授时门放行 → camera/lidar/radar/can 并发拉起
+# 编排 = INS 先启(输出 tee /tmp/eqm5_ins.log) → 授时门放行 → camera/lidar 并发拉起
+# （radar/can 2026-11-11 起默认不启，见下方开关说明）
 ```
 
 常用 launch 参数（均可不设）：
@@ -96,17 +110,27 @@ ros2 launch eqm5_sensors_bringup eqm5_all.launch.py \
     camera_mask:=223 camera_fps_cap:=10 camera_format:=raw   # 相机掩码/限流/格式
 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py can_mode:=0      # 底盘模式 0 自动/1 纵标/2 横标
 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_port:=/dev/ttysWK1 ins_baud:=115200
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py radar:=true      # 毫米波(默认 false,见下)
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py can:=true        # 底盘 CAN(默认 false,见下)
 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py \
     ins_sync_host_clock:=false gate_timeout_s:=0   # 完全回滚授时编排(旧 INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip)
 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py gate_timeout_s:=120   # 授时门超时放宽
 ```
+
+> **radar/can 默认不启（2026-11-11 实车实证，cb8cba2）**：lidar 感知模式下
+> `/sensing/radar/*` 订阅者恒 0，`socket_can_receiver` + 2× ars408 ≈27% CPU
+> 纯死重——切 `lidar_radar_fusion` 感知模式时 `radar:=true` 开回；`can:=false`
+> 是因 Autoware 栈 `launch_vehicle_interface:=true` 已自带 can_board_driver，
+> 双开会重复发帧（实证），仅采集/录底盘数据时才 `can:=true`。
+> `sensors_all.launch.xml` 同样 `radar:=false` 默认。
 
 > **授时编排**：INS 最先启动，其余组件等"授时门"放行后并发拉起
 > （等 GPS 步进完成或 δ 收敛，默认 60s 超时告警放行不阻塞出车），
 > 让雷达/相机等跟随主机钟的传感器不跨越时钟步进。
 > 决策与后果（INS 日志路径、can0 前置、停止方式）见 `docs/adr/0001`。
 
-**采集/录包场景**（不含相机/CAN/授时门，与 Autoware 栈互斥——栈内已带 LiDAR 驱动勿双开）：
+**采集/录包场景**（不含相机/CAN/授时门，雷达默认不启 `radar:=true` 开回；
+与 Autoware 栈互斥——栈内已带 LiDAR 驱动勿双开）：
 
 ```bash
 ros2 launch eqm5_sensors_bringup sensors_all.launch.xml sync_host_clock:=true
@@ -162,6 +186,14 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true    # 等 INS 授时门�
 旧命令 `./tztek_camera.sh ros2 223 10 [raw]` 仍可用（薄壳转发上方 launch，
 参数原样映射）；脚本其余功能（demo/jpg/rtsp/show/init/parm/diag）不变。
 采集为硬件触发 10 Hz（`trig_fps`），发布限流 `fps_cap` 缺省 10——只丢发布帧不改采集。
+
+> **RT 护航（2026-11-11 实车根治，cb8cba2）**：TZTEK `libgeccam` 内部 20+ 线程
+> 写死 `SCHED_RR 90` 独占实时调度，曾把普通进程（rear 雷达/concat）饿成突发式
+> 成批调度。现在自家线程默认 `SCHED_OTHER`（env `EQM5_CAMERA_RT_PRIO=1..99`
+> 可恢复旧版 90），`camera.launch.py` 默认拉起 `rt_demote_watchdog.sh` 每 2s
+> 把 SDK 进程内残余 RR/FIFO 线程降级（设 RT_PRIO 时自动退避）。全开形态实测：
+> RR 线程 = 0，7 路相机满帧 9.7~9.9 Hz，雷达恢复 8.3~9.1 Hz 平滑到达。
+> 细节见 `src/eqm5_camera/README.md`。
 
 ```bash
 ros2 topic list | grep -E "compressed|image_raw|camera_info"   # 确认话题出现
@@ -371,8 +403,13 @@ agnocast 零拷贝为文档化选项（`use_agnocast` 入口一行切换，资�
 - concat 前后雷达缺失已修复：根因 **ring_outlier_filter 只认 ring 内
   方位角升序**，而 Vanjee 760（前/后）为降序输出——整云被判野点剔零
   （票 19，补丁 upstream-0003）；CPU/CUDA 两版均已修复，生产 CUDA 链
-  已恢复四雷达（拼接 33~36 万点/帧）。concat 匹配参数当前为回放宽松值
-  （window 0.15/timeout 0.45，~4Hz），**实车授时后收紧 0.05/0.2**
+  已恢复四雷达（拼接 33~36 万点/帧）
+- concat 匹配参数已定版 **noise_window 0.15 / timeout_sec 0.25**（2026-11-11
+  A/B 实证：0.45=10.10Hz 但帧龄 p50 312/p90 490ms 取旧数据；0.25=9.27Hz
+  时延封顶更优——迟到 250~450ms 的帧对控制无用；参数在 description 侧
+  sensor_kit 的两个 `*concatenate_and_time_sync_node.param.yaml`）。
+  帧率缺口归因：concat 7.2Hz 瓶颈 = 760A 驱动层丢帧 14~16%（四源在桶率
+  front 86%/rear 84%），concat 本身 99% 效率无罪
 - 聚类/objects 话题在无定位（无 map TF）台架下被 lanelet 过滤器拦截，属台架伪影
 
 ## 录包

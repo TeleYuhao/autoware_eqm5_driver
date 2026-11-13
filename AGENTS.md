@@ -17,7 +17,7 @@ NVIDIA Jetson（aarch64，JetPack 6 / R36）。所有数据按 Autoware 规范�
 | `src/common_msgs_humble/` | 自定义消息（Controllon/Controllat/Actuator 等） | 消息包，新增 msg 放这里 |
 | `camera_drive/` | 7 路 GMSL 相机（TZTEK 厂家 SDK）**原料目录**：SDK 预编译库、demo、标定工具、修改说明 | **非 ROS/colcon 包**；ROS2 发布已迁出，`tztek_camera.sh` 仅剩 SDK 旧功能 + `ros2` 分支薄壳 |
 | `src/eqm5_camera/` | 7 路 GMSL 相机 ROS 2 驱动：单节点发布 `/sensing/camera/camera_0N`（compressed/raw + camera_info），SDK vendored 于包内 | colcon 包；仅 aarch64 可编（x64 CMake 门控跳过）；selftest.sh 守卫 |
-| `src/eqm5_sensors_bringup/` | 双 launch 编排：`eqm5_all` 完整外场编排（INS 先启 → 授时门 → camera/lidar/radar/can，`start_all_sensors.sh` 替代，ADR-0001）+ `sensors_all` 采集/录包场景（除相机/CAN，与 Autoware 栈互斥） | colcon 包（纯 launch） |
+| `src/eqm5_sensors_bringup/` | 双 launch 编排：`eqm5_all` 完整外场编排（INS 先启 → 授时门 → camera/lidar；radar/can 默认不启需显式 :=true，`start_all_sensors.sh` 替代，ADR-0001）+ `sensors_all` 采集/录包场景（除相机/CAN，radar 默认不启，与 Autoware 栈互斥） | colcon 包（纯 launch） |
 | `src/nebula_core/`、`src/diagnostic_updater/`、`src/autoware_cmake/` | nebula 框架核心 / 诊断库 / 构建基建 | 上游依赖，一般不改动 |
 
 ## 编译与测试
@@ -232,9 +232,11 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   ring_outlier_filter 游走算法曾只认升序导致前后雷达整云剔空（票 19，
   补丁 upstream-0003）。**CPU 与 CUDA 两版均已修复**（CUDA 核
   outlier_kernels.cu 同款补角），生产 CUDA 链已恢复四雷达
-  （拼接 33~36 万点/帧）。concat 匹配参数 window 0.15/timeout 0.45 为
-  回放值（collector 等最慢源限频至 ~4Hz），**实车授时后收紧回
-  0.05/0.2 恢复全速率**（两个 param.yaml 内有注释标注）
+  （拼接 33~36 万点/帧）。concat 匹配参数已定版 **noise_window 0.15 /
+  timeout_sec 0.25**（2026-11-11 A/B：0.45=10.10Hz 但帧龄 p50 312/p90
+  490ms 取旧数据，0.25 时延封顶更优；帧率缺口归因 = 760A 驱动层丢帧
+  14~16%，concat 本身 99% 效率无罪；参数在 description 侧 sensor_kit
+  两个 param.yaml，收紧 0.05 须待 use_sensor_time 重新启用时一并）
 
 - **INS 波特率两档并存**：预期 63B 帧@150Hz@115200，但既有参考链路按 230400
   部署；两档都做成了 launch 参数，以 `tools/capture_verify.py` 抓包实测为准。
