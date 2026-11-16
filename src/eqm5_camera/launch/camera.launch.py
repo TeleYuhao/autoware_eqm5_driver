@@ -54,6 +54,7 @@ def _make_camera_node(**kwargs):
                 LaunchConfiguration('stamp_offset_ns'), value_type=int),
             'qos_reliable': ParameterValue(LaunchConfiguration('qos_reliable'), value_type=bool),
             'qos_depth': ParameterValue(LaunchConfiguration('qos_depth'), value_type=int),
+            'config_path': LaunchConfiguration('config_path'),
         }],
         **kwargs
     )
@@ -95,6 +96,11 @@ def generate_launch_description():
         DeclareLaunchArgument('rt_watchdog', default_value='true',
                               description='SDK RT 线程降级守卫(libgeccam 的 RR90 线程会饿死整机调度,'
                                           '见 scripts/rt_demote_watchdog.sh 头注);设 EQM5_CAMERA_RT_PRIO 时守卫自动退避'),
+        DeclareLaunchArgument('config_path', default_value='',
+                              description='设备配置 json 路径（空=包内缺省 hb_j5dev.json 硬件触发）。'
+                                          '台架/无 CPLD 场景用 hb_j5dev_freerun.json（trigger_mode=0）：'
+                                          'trigger_mode=1 时 SDK 驱动 PWM 触发输出会电气干扰 INS 串口链路'
+                                          '（见 .scratch/ins-link-degradation/issues/01）'),
     ]
 
     gate = ExecuteProcess(
