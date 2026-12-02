@@ -1,7 +1,7 @@
 #!/bin/bash
 # eqm5_smoke_test.sh — EQM5 驱动无硬件冒烟测试(容器内运行)
 # 验证目标: 驱动节点能否在容器里启动、库能否加载、预期话题是否按名出现(无数据属正常)
-# 用法: bash /home/eqm5/driver/tools/eqm5_smoke_test.sh [lidar|radar|ins|can|camera|all]
+# 用法: bash /home/eqm5/driver/tools/diag/eqm5_smoke_test.sh [lidar|radar|ins|can|camera|all]
 # 日志: /tmp/eqm5_smoke/<组件>.log
 set -u
 
@@ -106,32 +106,32 @@ test_lidar(){
     stop_comp
 }
 
-# ================================================================ TZTEK 相机 (二进制 SDK, 只做库级预检)
+# ================================================================ TZTEK 相机 (eqm5_camera, 库加载预检)
 test_camera(){
     echo ""
-    echo "═══ [5/5] TZTEK GMSL 相机 (二进制 SDK, 库加载预检) ═══"
-    echo "  (出图必须接硬件; 本环节验证 SDK 与容器 JP6.2 环境的二进制兼容性)"
-    cd "$WS/camera_drive" || return 1
-    # 按 tztek_camera.sh 的 jp6 分支先完成厂商库部署(拷入 ./lib 与 /usr/lib), 再做 ldd —
-    # 否则 libgeaccam/libyuv/libjpegenc 必然 not found, 属检查顺序错误而非兼容问题
-    cp -f ./lib/codec_so/jp6/* ./lib/ 2>/dev/null
-    cp -f ./lib/lib* ./tools/.jq/lib* /usr/lib/ 2>/dev/null
-    ldconfig   # 按 SONAME 生成版本符号链接(如 libgeaccam.so.1 → .1.2.0), 宿主机生产环境同此机制
-    if ldd demo/ros2_demo 2>/dev/null | grep -q "not found"; then
-        echo "  --- 缺失的动态库:"; ldd demo/ros2_demo | grep "not found" | sed 's/^/      /'
-        result "ros2_demo 全部动态库可解析" 1
+    echo "═══ [5/5] TZTEK GMSL 相机 (eqm5_camera, 库加载预检) ═══"
+    echo "  (出图必须接硬件; 本环节验证 eqm5_camera vendored SDK 与容器环境兼容性)"
+    local sdk_lib="$WS/src/eqm5_camera/sdk/lib"
+    local codec="jp6"
+    grep -q "jp5" /proc/version 2>/dev/null && codec="jp5"
+    export LD_LIBRARY_PATH="${sdk_lib}:${sdk_lib}/sensorlib:${sdk_lib}/codec_so/${codec}:${LD_LIBRARY_PATH:-}"
+    local cam_bin
+    cam_bin=$(command -v ros2 >/dev/null 2>&1 && find "$WS/install/eqm5_camera" -name tztek_camera_node 2>/dev/null | head -n 1)
+    if [ -n "$cam_bin" ] && ldd "$cam_bin" 2>/dev/null | grep -q "not found"; then
+        echo "  --- 缺失的动态库:"; ldd "$cam_bin" | grep "not found" | sed 's/^/      /'
+        result "tztek_camera_node 全部动态库可解析" 1
+    elif [ -n "$cam_bin" ]; then
+        result "tztek_camera_node 全部动态库可解析 (ldd 无 not found)" 0
     else
-        result "ros2_demo 全部动态库可解析 (ldd 无 not found)" 0
+        echo "  (未找到已编译 tztek_camera_node, 仅检查 vendored SDK 共享库)"
     fi
-    # 关键解码库能否实际加载(模拟 tztek_camera.sh 的 jp6 分支)
-    cp -f ./lib/codec_so/jp6/* ./lib/ 2>/dev/null
     local load_fail=0 lib
-    for lib in ./lib/lib*.so; do
-        python3 -c "import ctypes,sys; ctypes.CDLL('$lib')" 2>/dev/null || { load_fail=1; echo "      加载失败: $lib"; }
+    for lib in "$sdk_lib"/lib*.so "$sdk_lib"/codec_so/"$codec"/lib*.so; do
+        [ -e "$lib" ] || continue
+        python3 -c "import ctypes; ctypes.CDLL('$lib')" 2>/dev/null || { load_fail=1; echo "      加载失败: $lib"; }
     done
-    [ "$load_fail" -eq 0 ]; result "lib/*.so 全部可加载 (ctypes dlopen)" $?
-    cd "$WS"
-    echo "  (跳过完整启动: 无相机时 ros2_demo 只能在采集初始化处报错, 接硬件后用 tztek_camera.sh 实测)"
+    [ "$load_fail" -eq 0 ]; result "eqm5_camera/sdk/lib/*.so 全部可加载 (ctypes dlopen)" $?
+    echo "  (跳过完整启动: 无相机时采集初始化会报错, 接硬件后用 ros2 launch eqm5_camera camera.launch.py 实测)"
 }
 
 # ================================================================ main

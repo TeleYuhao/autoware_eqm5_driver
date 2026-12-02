@@ -3,9 +3,9 @@
 # EQM5 传感器单窗口启动脚本 —— 1 个终端窗口, 每个驱动一个标签页, 实时输出
 #
 # 用法:
-#   ./start_all_sensors_terminals.sh               # 1 个窗口, 5 个标签页(INS先启授时→相机/激光/毫米波/底盘)
-#   ./start_all_sensors_terminals.sh camera lidar  # 只开指定组件的标签页(不做授时编排)
-#   ./start_all_sensors_terminals.sh stop          # 全部停止(平时: 关闭窗口或各标签 Ctrl+C)
+#   ./tools/ops/start_all_sensors_terminals.sh               # 1 个窗口, 5 个标签页(INS先启授时→相机/激光/毫米波/底盘)
+#   ./tools/ops/start_all_sensors_terminals.sh camera lidar  # 只开指定组件的标签页(不做授时编排)
+#   ./tools/ops/start_all_sensors_terminals.sh stop          # 全部停止(平时: 关闭窗口或各标签 Ctrl+C)
 #
 # 组件: camera lidar radar ins can
 #
@@ -33,7 +33,7 @@
 # =============================================================================
 set -u
 
-WS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LOG_DIR="$WS_DIR/sensor_logs"
 mkdir -p "$LOG_DIR"
 

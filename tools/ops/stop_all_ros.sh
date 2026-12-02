@@ -5,7 +5,7 @@
 # 覆盖：launch 进程、全部驱动节点、component_container、robot_state_publisher、
 #       socket_can、授时门、ros2 daemon（防陈旧缓存）、discovery agent、
 #       ros2 CLI 探针残留
-# 用法：bash stop_all_ros.sh
+# 用法：bash tools/ops/stop_all_ros.sh
 # 退出码：0 = 清空确认；非 0 = 仍有残留（再跑一遍或手动排查）
 # =============================================================================
 pkill() { /usr/bin/pkill "$@"; }  # 显式路径，防止 shell 函数遮蔽
