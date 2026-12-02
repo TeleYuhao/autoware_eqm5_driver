@@ -84,7 +84,7 @@ colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release --package
 
 ```bash
 bash src/can_board_driver/selftest.sh    # 0x301/0x303 编码自测
-bash src/eqm5_ins570d/selftest.sh        # INS 协议解析自测（136 项断言）
+bash src/eqm5_ins570d/selftest.sh        # INS 协议解析自测（2026-12-02 实测 183 项全过；旧文 136 过时）
 bash src/ars408_driver/selftest.sh       # ARS408 官方解析器合成帧自测
 bash src/eqm5_camera/selftest.sh         # 相机六段守卫（纯逻辑/字节序/语法/接线/树清洁/口径 lint）
 ```
@@ -113,7 +113,9 @@ ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_port:=/dev/ttysWK1 ins_b
 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py radar:=true      # 毫米波(默认 false,见下)
 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py can:=true        # 底盘 CAN(默认 false,见下)
 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py \
-    ins_sync_host_clock:=false gate_timeout_s:=0   # 完全回滚授时编排(旧 INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip)
+    ins_sync_host_clock:=false gate_timeout_s:=0   # 数据链可用性模式: 跳过授时门直接放行,不步进(2026-12-02 票 07 步1 起生产默认即不下发步进,此组合=默认+跳门)
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py \
+    ins_sync_host_clock:=true                      # 应急恢复步进: 保授时门,须先停其余传感器防跨步进(ADR-0004 第 4 条,票 07)——与上一条效果不同,不得混用
 ros2 launch eqm5_sensors_bringup eqm5_all.launch.py gate_timeout_s:=120   # 授时门超时放宽
 ```
 

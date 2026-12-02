@@ -362,4 +362,53 @@ TEST_F(Vanjee750DecoderTest, RealCapturedMsopPacketDecodes)
   EXPECT_EQ(points[0].time_stamp, 74u * 1'333'333u);
 }
 
+TEST_F(Vanjee750DecoderTest, SensorTimeOffsetShiftsScanStamp)
+{
+  // 票 07 B5:use_sensor_time=true 且 timestamp_offset_sec=-37.0(750E 包内
+  // TAI→UTC 换算)时,帧时戳 = 包内时戳 − 3.7e10 ns;换算只发生在
+  // select_timestamp() 单点。
+  auto config = vanjee_test::make_config(SensorModel::VANJEE_750);
+  config.timestamp_offset_sec = -37.0;
+  auto decoder = make_decoder(config, make_synthetic_calibration());
+
+  auto spec = base_750_spec();
+  spec.total_pkt_num = spec.pkt_id;  // close the scan with this packet
+  spec.clock_source = 3;             // PTP(票 07 B4 判据枚举)
+  const auto packet = vanjee_test::make_750_packet(spec, [](uint16_t) {
+    return std::make_tuple<uint16_t, uint8_t>(2000, 5);
+  });
+
+  const auto header = vanjee_packet::parse_header(packet.data());
+  const auto result = decoder->unpack(packet, 0);
+  ASSERT_TRUE(result.metadata_or_error.has_value());
+  // 票 07 B4:metadata 带出 clock_source,供 wrapper 失锁告警消费。
+  EXPECT_EQ(result.metadata_or_error.value().clock_source, 3u);
+  ASSERT_EQ(scans_.size(), 1u);
+
+  // 包内 1.7e18 ns 量级,uint64→double 舍入 ~百 ns 级,1e-6 s 容差覆盖之;
+  // 漏做换算(37 s)或符号反(74 s)都远超容差。
+  const uint64_t expected_ns = header.timestamp_ns - static_cast<uint64_t>(37.0 * 1e9);
+  EXPECT_NEAR(scans_[0].timestamp_s, static_cast<double>(expected_ns) * 1e-9, 1e-6);
+}
+
+TEST_F(Vanjee750DecoderTest, HostReceiveTimeIgnoresOffset)
+{
+  // 票 07 B5:use_sensor_time=false 仍取收包时戳(现状回归锚)——false 分支
+  // 一字未动,timestamp_offset_sec 不参与。
+  auto config = vanjee_test::make_config(SensorModel::VANJEE_750, ReturnMode::DUAL, false);
+  config.timestamp_offset_sec = -37.0;  // 即使误配也不得影响 false 分支
+  auto decoder = make_decoder(config, make_synthetic_calibration());
+
+  auto spec = base_750_spec();
+  spec.total_pkt_num = spec.pkt_id;
+  const auto packet = vanjee_test::make_750_packet(spec, [](uint16_t) {
+    return std::make_tuple<uint16_t, uint8_t>(2000, 5);
+  });
+
+  const uint64_t receive_time_ns = 1'234'567'890'123ULL;
+  ASSERT_TRUE(decoder->unpack(packet, receive_time_ns).metadata_or_error.has_value());
+  ASSERT_EQ(scans_.size(), 1u);
+  EXPECT_NEAR(scans_[0].timestamp_s, static_cast<double>(receive_time_ns) * 1e-9, 1e-6);
+}
+
 }  // namespace

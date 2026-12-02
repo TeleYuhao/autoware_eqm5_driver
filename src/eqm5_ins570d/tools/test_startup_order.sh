@@ -5,7 +5,7 @@
 # 在沙箱目录里运行真实的一键启动脚本(拷贝), 用桩替换 ros2 / gnome-terminal /
 # sudo / ip / tztek_camera.sh, 不需要真实硬件、ROS 驱动或 X 桌面, 验证:
 #   1. 全启: INS 最先启动 → 授时门放行(reason=converged/skip/timeout) → 其余组件
-#   2. 全启默认下发 sync_host_clock:=true (INS_SYNC_HOST_CLOCK=1)
+#   2. 全启默认不下发 sync_host_clock (INS_SYNC_HOST_CLOCK 默认 0;票 07/ADR-0004 第 4 条)
 #   3. 单独启动 ins: 不做授时编排(无门、不下发 sync_host_clock) —— 行为不变
 # 覆盖 start_all_sensors_terminals.sh(日常用)。start_all_sensors.sh 已随 ADR-0001 退役,
 # SSH 场景编排由 eqm5_all.launch.py 承接, 其门后接线由 src/eqm5_camera/selftest/
@@ -177,7 +177,10 @@ INS_STUB_MODE=converged run_in "$T" start_all_sensors_terminals.sh
 assert_order "$T/out.log" '打开窗口: EQM5-1组合导航INS' 'reason=converged' '打开标签页: EQM5-2相机'
 wait_all_started "$STUBLOG" || true
 assert_all_started "$STUBLOG"; first_launch_is_ins "$STUBLOG"
-grep -q '^PID:[0-9]*: ros2 launch.*sync_host_clock:=true' "$STUBLOG" && ok "A1: 全启下发 sync_host_clock:=true" || bad "A1: 未下发 sync_host_clock"
+# 票 07 步 1 A5: 断言翻转——全启默认不下发步进, 命令串不得出现 sync_host_clock:=true
+grep -q '^PID:[0-9]*: ros2 launch.*sync_host_clock:=true' "$STUBLOG" \
+    && bad "A1: 全启仍下发 sync_host_clock:=true(默认应不下发,票 07)" \
+    || ok "A1: 全启默认不下发 sync_host_clock"
 kill_stubs
 
 # A2 跳过开关: TIMESYNC_GATE=skip → 不等待, 直接放行

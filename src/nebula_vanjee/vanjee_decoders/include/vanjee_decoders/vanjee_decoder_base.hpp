@@ -38,8 +38,10 @@
 #include <vanjee_common/vanjee_common.hpp>
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -99,6 +101,9 @@ public:
 
     if (!scan_started_) {
       scan_timestamp_ns_ = select_timestamp(header, receive_time_ns);
+      // 票 07 票外加固:留存 select_timestamp() 返回值供 metadata 带出
+      // (close_scan 会清 scan_timestamp_ns_,本成员不清,逐包可取)。
+      selected_scan_timestamp_ns_ = scan_timestamp_ns_;
       scan_started_ = true;
     }
 
@@ -114,6 +119,8 @@ public:
     VanjeePacketMetadata metadata;
     metadata.packet_timestamp_ns = header.timestamp_ns;
     metadata.did_scan_complete = did_scan_complete_;
+    metadata.clock_source = header.clock_source;  // 票 07 B4:失锁可见性带出 wrapper
+    metadata.selected_scan_timestamp_ns = selected_scan_timestamp_ns_;  // 票外加固:合理性门取值
     return finish(decode_watch.elapsed_ns(), std::move(metadata));
   }
 
@@ -171,11 +178,32 @@ protected:
   }
 
   /// Select the scan base timestamp: sensor time or host receive time.
+  /// 票 07 B2:换算只在此单点执行(方案文档 §3 唯一转换边界),逐点相对
+  /// 时戳 time_offset_ns 不参与。false 分支保持现状(主机收包戳)。
   uint64_t select_timestamp(
     const vanjee_packet::PacketHeader & header, uint64_t receive_time_ns) const
   {
     if (config_->use_sensor_time) {
-      return header.timestamp_ns;
+      const int64_t offset_ns = static_cast<int64_t>(config_->timestamp_offset_sec * 1e9);
+      const int64_t sensor_ns = static_cast<int64_t>(header.timestamp_ns) + offset_ns;
+      if (sensor_ns <= 0) {
+        // 防御性:offset 合理时仅 |offset|>58 年才可能翻转;实际触发说明包内
+        // 时戳缺失(=0)却开了换算——fail-visible,不静默吞掉,回退原始包内时戳。
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_stamp_scale_error_time_ > std::chrono::seconds(5)) {
+          last_stamp_scale_error_time_ = now;
+          // 解码库无 ROS 依赖,ERROR 走 stderr(launch 日志可见),5s 节流。
+          std::fprintf(
+            stderr,
+            "vanjee_decoder [ERROR]: timestamp_offset_sec made the sensor stamp "
+            "non-positive (%lld ns from packet %llu ns); returning the raw packet "
+            "timestamp - check clock_source and timestamp_offset_sec config\n",
+            static_cast<long long>(sensor_ns),
+            static_cast<unsigned long long>(header.timestamp_ns));
+        }
+        return header.timestamp_ns;
+      }
+      return static_cast<uint64_t>(sensor_ns);
     }
     return receive_time_ns;
   }
@@ -203,11 +231,16 @@ protected:
   }
 
   const std::shared_ptr<const VanjeeSensorConfiguration> config_;
+  /// select_timestamp 防御分支的 5s 节流锚(方法为 const,故 mutable)。
+  mutable std::chrono::steady_clock::time_point last_stamp_scale_error_time_{};
   /// Double-buffered frames: the published cloud stays valid for the
   /// consumer while the next scan accumulates in the other buffer.
   std::array<NebulaPointCloudPtr, 2> frames_{};
   uint8_t active_frame_{0};
   uint64_t scan_timestamp_ns_{0};
+  /// select_timestamp() 最近一次返回值(不清零),metadata 带出供 wrapper
+  /// 时间尺度合理性门比对(票 07 票外加固)。
+  uint64_t selected_scan_timestamp_ns_{0};
   bool scan_started_{false};
 
   /// Frame currently being accumulated.

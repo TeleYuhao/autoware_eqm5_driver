@@ -27,10 +27,13 @@
       min_range: 0.01
       max_range: 30.0
       return_mode: Dual
-      # true: PointCloud2 戳取包内时间戳（传感器钟——PTP 同步后 clock_source
-      # 字段应读 3，WLR-750E V0.0.3 协议；切换前先过票 11 台架清单）。
-      # false: 主机收包时刻（现行默认）。词条见 GLOSSARY.md use_sensor_time
-      use_sensor_time: false
+      # 2026-12-02 已切换为设备采集时戳(票 07,用户授权)。
+      # 驱动侧不需要任何 offset:GM 的 ptp-eno1.conf utc_offset 已由 37 改为 0(PHC 走 UTC,声明 0 才与之一致),
+      # 雷达原生输出 UTC——2026-12-02 14:21 探针原始 δ p50 = left +40.1 / right +38.6 / rear +36.8 ms,
+      # 包龄全正、|斜率|<7ppm。timestamp_offset_sec 保持驱动默认 0.0,不在此配置。
+      # 若 GM 的 utc_offset 被改回 37,雷达会整体偏 +37s,驱动的"时间尺度合理性门"会报 ERROR:
+      # 要么把 GM 改回 0,要么在此加 timestamp_offset_sec: -37.0。回滚本行:use_sensor_time 改回 false。
+      use_sensor_time: true
       azimuth_min_deg: 0.0
       azimuth_max_deg: 360.0
 

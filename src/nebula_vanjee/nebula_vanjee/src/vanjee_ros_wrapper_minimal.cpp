@@ -41,6 +41,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -275,6 +276,11 @@ private:
     cfg.min_range = declare_parameter<double>("decoder.min_range", default_min);
     cfg.max_range = declare_parameter<double>("decoder.max_range", default_max);
     cfg.use_sensor_time = declare_parameter<bool>("decoder.use_sensor_time", false);
+    // 票 07 B3:换算参数(PTP/TAI→UTC),默认 0.0,合入即行为不变。
+    // 注意两版 wrapper 的 use_sensor_time declare 默认不对称:最小版(本行)
+    // 默认 false,完整版 vanjee_ros_wrapper.cpp 的同名 declare 默认 true;
+    // yaml 是两版共同生效源,勿只改一处默认造成两版分叉。
+    cfg.timestamp_offset_sec = declare_parameter<double>("decoder.timestamp_offset_sec", 0.0);
     cfg.azimuth_min_deg = declare_parameter<double>("decoder.azimuth_min_deg", 0.0);
     cfg.azimuth_max_deg = declare_parameter<double>("decoder.azimuth_max_deg", 360.0);
 
@@ -326,6 +332,52 @@ private:
     const std::vector<uint8_t> & packet, uint64_t receive_time_ns, bool online)
   {
     const auto result = driver_->parse_cloud_packet(packet, receive_time_ns);
+    // 票 07 B4:失锁可见,与打戳开关解耦(同完整版 process_packet 口径)——
+    // clock_source != 3 即 5s 节流告警,use_sensor_time=true 时 ERROR、false 时
+    // WARN;不回退收包戳,时戳继续取包内(fail-visible)。
+    if (result.metadata_or_error.has_value()) {
+      const auto metadata = result.metadata_or_error.value();
+      if (metadata.clock_source != drivers::VANJEE_CLOCK_SOURCE_PTP) {
+        if (config_->use_sensor_time) {
+          RCLCPP_ERROR_THROTTLE(
+            get_logger(), *get_clock(), 5000,
+            "Vanjee 时钟失锁 (frame_id=%s): clock_source=%u, 期望 3 (PTP); "
+            "use_sensor_time=true 打戳跟随雷达自由钟",
+            frame_id_.c_str(), metadata.clock_source);
+        } else {
+          RCLCPP_WARN_THROTTLE(
+            get_logger(), *get_clock(), 5000,
+            "Vanjee 时钟失锁 (frame_id=%s): clock_source=%u, 期望 3 (PTP); "
+            "当前仍取主机收包戳 (use_sensor_time=false), 失锁影响后续切换与诊断",
+            frame_id_.c_str(), metadata.clock_source);
+        }
+      }
+      // 票 07 票外加固(用户已同意):时间尺度合理性门,只在 use_sensor_time=true
+      // 路径生效。取 select_timestamp() 返回的换算后帧时戳与主机 CLOCK_REALTIME
+      // (current_system_time_ns() 即 std::chrono::system_clock 取法,与收包戳
+      // 同源)之差 Δ;|Δ|>5s 判时间尺度异常,5s 节流 ERROR。这是合理性门而不是
+      // 补偿:5s 阈值远大于任何正常时延(百毫秒级),只用来拦 37 秒量级的时间
+      // 尺度错配。只报不纠正、不回退收包戳、不丢帧(fail-visible;方案文档 §6/§9)。
+      if (config_->use_sensor_time) {
+        const int64_t delta_ns =
+          static_cast<int64_t>(metadata.selected_scan_timestamp_ns) -
+          static_cast<int64_t>(current_system_time_ns());
+        // 文案与完整版 vanjee_ros_wrapper.cpp 逐字一致(评审建议:跨台 grep
+        // "time scale gate" 两版可统一排障);阈值共用 VANJEE_STAMP_SCALE_GATE_NS。
+        if (std::llabs(delta_ns) > drivers::VANJEE_STAMP_SCALE_GATE_NS) {
+          RCLCPP_ERROR_THROTTLE(
+            get_logger(), *get_clock(), 5000,
+            "Vanjee time scale gate (frame_id=%s): converted sensor stamp deviates "
+            "%.3f s from host clock (|delta| > 5 s), timestamp_offset_sec=%.3f. "
+            "Common causes: sensor-side UTC offset vs driver offset mismatch "
+            "(760A: utc_offset=0 -> driver -37, utc_offset=37 -> driver 0; "
+            "750E: always -37), or sensor not locked/synchronized. Report-only: "
+            "stamp kept, no frame dropped.",
+            frame_id_.c_str(), static_cast<double>(delta_ns) * 1e-9,
+            config_->timestamp_offset_sec);
+        }
+      }
+    }
     if (
       online && online_->packets_pub && result.metadata_or_error.has_value() &&
       result.metadata_or_error.value().did_scan_complete && online_->current_scan &&

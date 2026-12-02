@@ -41,7 +41,7 @@ source install/setup.bash
   宿主机普通用户直编会权限拒绝
 - 改协议代码后必跑无 ROS 协议自检（仅依赖 g++）：
   - `bash src/can_board_driver/selftest.sh` — 0x301 编码 + 0x303 保留位守卫
-  - `bash src/eqm5_ins570d/selftest.sh` — INS 解析 136 项断言，退出码即结果
+  - `bash src/eqm5_ins570d/selftest.sh` — INS 解析断言（2026-12-02 实测 183 passed / 0 failed，旧文「136 项」过时、以实测为准），退出码即结果
 - INS 无硬件全链路验证：`python3 src/eqm5_ins570d/tools/pty_loopback_test.py`（PTY 虚拟串口）
 - `eqm5_vehicle_interface` 构建需 Autoware 消息层：X1 `source /opt/autoware/setup.bash`
   后整仓可建；开发机先挂 `~/Code/Autoware_tools/autoware_msgs_prebuilt` 预编译层
@@ -238,7 +238,12 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   timeout_sec 0.25**（2026-11-11 A/B：0.45=10.10Hz 但帧龄 p50 312/p90
   490ms 取旧数据，0.25 时延封顶更优；帧率缺口归因 = 760A 驱动层丢帧
   14~16%，concat 本身 99% 效率无罪；参数在 description 侧 sensor_kit
-  两个 param.yaml，收紧 0.05 须待 use_sensor_time 重新启用时一并）
+  两个 param.yaml。**2026-12-02 原「收紧 0.05」计划作废**（票 07 步 5、
+  票 01 第 6 步）：rear 760A 帧周期 99.950ms（10.005Hz）相对两台 750E
+  （100.000ms、完全同相）帧起始相位在 ±50ms 内匀速扫动（60s 内 −47→
+  +47ms），0.05 窗容不下，理论下限约 0.10——noise_window 保持 [0.15×4]，
+  两个 concat 参数文件数值均不动；use_sensor_time 三台已翻转，
+  见下「雷达打戳」条）
 
 - **INS 波特率两档并存**：预期 63B 帧@150Hz@115200，但既有参考链路按 230400
   部署；两档都做成了 launch 参数，以 `tools/capture_verify.py` 抓包实测为准。
@@ -264,16 +269,35 @@ selftest；与原版驱动并跑对比时用 `rx_only:=true`（只听不发）�
   （逻辑在 src/eqm5_camera），保留待上车确认后删除
 - **授时编排**（时基权威见 `docs/ins570d-授时与时基统一方案.md` §6/§7；ADR-0001）：
   `ros2 launch eqm5_sensors_bringup eqm5_all.launch.py` 内置编排——INS 先启（输出 tee 到
-  `/tmp/eqm5_ins.log` 供门监看）→ 授时门放行 → camera/lidar/radar/can；回滚旧行为
-  `ins_sync_host_clock:=false gate_timeout_s:=0`。门判据默认看 ins.log
-  （v1 软件步进）；`TIMESYNC_GATE_SOURCE=chrony` 切 v2 判据（GPSD/PPS 源
-  带 `*` 放行，公网 NTP 带 `*` 不放行），默认行为不变（env 由门脚本自读，
-  不经 launch）。v2 部署/验证操作手册：`docs/授时v2-部署与验证说明.md`，工具
-  `.scratch/timesync/tools/`。单测在 `src/eqm5_ins570d/tools/test_*.sh`
+  `/tmp/eqm5_ins.log` 供门监看）→ 授时门放行 → camera/lidar/radar/can。
+  **2026-12-02 票 07 步 1 起 INS 生产默认不下发步进**（`ins_sync_host_clock` 默认
+  false，chrony 为系统钟唯一调节者，ADR-0004 第 4 条；节点内步进代码保留为应急
+  fallback，本仓票 10）。两条非默认用法效果不同、不得混写：**数据链可用性模式**
+  `ins_sync_host_clock:=false gate_timeout_s:=0`（跳过授时门直接放行，不步进）；
+  **应急恢复步进** `ins_sync_host_clock:=true`（保授时门，须先停其余传感器防跨步进）。
+  门判据默认看 ins.log（v1 δ 收敛判据，不依赖步进行）；`TIMESYNC_GATE_SOURCE=chrony`
+  切 v2 判据（GPSD/PPS 源带 `*` 放行，公网 NTP 带 `*` 不放行），默认行为不变
+  （env 由门脚本自读，不经 launch）。v2 部署/验证操作手册：`docs/授时v2-部署与验证说明.md`，
+  工具 `.scratch/timesync/tools/`。单测在 `src/eqm5_ins570d/tools/test_*.sh`
   （门 15 用例），改门逻辑必跑
-- **雷达设备时间勿开**：4 个 Vanjee yaml 的 `use_sensor_time` 默认 false；
-  是否可切等 D1 判定（工具 `nebula_vanjee/tools/lidar_clock_verdict.py`，
-  票 `.scratch/timesync/issues/02-*.md`），未同步时打开会把自由晶振漂移带进戳
+- **雷达打戳(use_sensor_time)**：**现行 = left/right/rear 三台已切设备采集时戳**
+  （2026-12-02 用户授权翻转，票 07 步 4：三份 yaml `use_sensor_time: true` +
+  不配置 offset——GM utc_offset 0 下雷达原生输出 UTC，2026-12-02 14:10 实证)；front 仍 false——疑似故障、未上电、无自身证据，
+  恢复后先只读核对其设备侧 utc_offset 再单独翻转。回滚 = 三份 yaml 改回 false
+  并删 offset 行，重启驱动即生效，symlink-install）；**代码能力 2026-12-02 已落地
+  （票 07 步 2）**——
+  `decoder.timestamp_offset_sec` 可用（默认 0.0，语义是 PTP/TAI→UTC 的时间尺度换算、
+  非拟合补偿；GM 声明 utc_offset 0（2026-12-02 14:10 起）时雷达原生输出 UTC、不配置；仅 GM 声明回到 37 时取 -37.0
+  （760A 设备侧 UTC偏移值须为 0））、metadata 带 clock_source，wrapper 对 clock_source≠3 按 5s 节流告警
+  （use_sensor_time=true 时 ERROR，否则 WARN，与打戳开关解耦）。**时间尺度合理性门
+  （2026-12-02 加固）**：use_sensor_time=true 时换算后帧时戳与主机钟相差超 5 秒
+  即 5s 节流 ERROR（常量 `VANJEE_STAMP_SCALE_GATE_NS`，两版 wrapper 共用，
+  grep "time scale gate" 排障；只报不纠正、不回退、不丢帧）。失锁判据：
+  clock_source 节流告警 + autoware_eqm5 仓 `eqm5_time_sync/ptp_gm/run_probe.sh`
+  复核（时钟源=3 占比与包钟斜率）。未同步时打开会把自由晶振漂移带进戳。
+  帧相位注意：rear 760A 帧周期 99.950ms 相对 750E（100.000ms、同相）帧起始
+  相位 ±50ms 匀速扫动——PTP 锁钟不锁扫描相位，非时戳错误；源间离散度判据
+  对 rear 天然受此制约（autoware_eqm5 仓票 07 Comments「帧网格相位」条）
 - **相机时间戳补偿**：eqm5_camera 参数 `stamp_offset_ns`（0 时回退环境变量
   `CAMERA_STAMP_OFFSET_NS`，默认 0）；标定工具
   `camera_drive/tools/calib_camera_latency.py`，参考值与未竟上车项在票 03

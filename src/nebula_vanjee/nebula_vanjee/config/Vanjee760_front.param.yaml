@@ -24,9 +24,9 @@
       max_range: 260.0
       # Dual = both echoes; First = first echo only (vendor publish_mode 0)
       return_mode: Dual
-      # true: PointCloud2 戳取包内时间戳（传感器钟——PTP 同步后包内 clock_source
-      # 字段应读 3(PTP)/4(gPTP)，WLR-760A V3.1 协议；切换前先过票 11 台架清单）。
-      # false: 主机收包时刻（现行默认）。词条见 GLOSSARY.md use_sensor_time
+      # 前雷达疑似故障、未上电、无自身锁定证据,保持主机收包戳;恢复后先只读核对
+      # 设备侧 utc_offset(POST http://192.168.10.20/customer/devparam?op=query)须为 0
+      # (GM 已声明 utc_offset 0,设备侧为 37 的 760A 会反向偏 -37s),再单独翻转;翻转后无需 offset 配置
       use_sensor_time: false
       azimuth_min_deg: 0.0
       azimuth_max_deg: 360.0

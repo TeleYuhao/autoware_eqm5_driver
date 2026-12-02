@@ -51,6 +51,17 @@ inline constexpr uint16_t VANJEE_760_CHANNELS_PER_BLOCK = 192;
 /// table[r + 20][c + 20] is the active (r, c) entry.
 inline constexpr int VANJEE_750_TABLE_MARGIN = 20;
 
+/// "General protocol" TimestampInfo clock_source byte (packet[39]):
+/// 3 = PTP(雷达已锁定 PTP grandmaster)。票 07 B4 失锁告警的判据枚举,
+/// 两版 wrapper 共用,与 GLOSSARY 判定口径一致。
+inline constexpr uint8_t VANJEE_CLOCK_SOURCE_PTP = 3;
+
+/// 时间尺度合理性门阈值(票 07 票外加固,两版 wrapper 共用):换算后帧时戳与
+/// 主机 CLOCK_REALTIME 之差 |Δ| 超过 5s 判时间尺度异常。这是合理性门而不是
+/// 补偿:5s 远大于任何正常时延(百毫秒级),只用来拦 37 秒量级的时间尺度
+/// 错配(设备侧 UTC 偏移值与驱动 offset 不匹配/未锁定)。
+inline constexpr int64_t VANJEE_STAMP_SCALE_GATE_NS = 5'000'000'000LL;
+
 /// @brief Sensor configuration for Vanjee 750 / 760
 struct VanjeeSensorConfiguration : public LidarConfigurationBase
 {
@@ -73,6 +84,16 @@ struct VanjeeSensorConfiguration : public LidarConfigurationBase
   /// must be held on the 0x01xx general protocol). Default off: sensors
   /// already configured by the vendor SDK keep their protocol setting.
   bool send_difop{false};
+  /// 票 07 B1:PTP/TAI→UTC 的时间尺度换算,不是拟合补偿常数。750E 包内时戳
+  /// 为 TAI,UTC = 包内 TAI − currentUtcOffset 37s(2017 年至今无闰秒),与
+  /// GM 侧 ptp-eno1.conf 的 utc_offset 37 同源——驱动 −37.0 与 GM +37 是同一
+  /// 换算边界的两侧。760A 视设备侧 utc_offset(web 只读查询)而定:=37 时
+  /// 设备自换算输出 UTC、取 0;=0 时输出 TAI 同 750E、取 −37.0(rear 12-02
+  /// 已改 0;front 翻转前须先只读核对其 utc_offset,勿按「760A 即 UTC」旧口径
+  /// 对 utc_offset=0 的台取 0——会复现 rear 快 36.9s 形态)。字段默认 0.0;
+  /// 生产 yaml 侧 left/right/rear 已于 2026-12-02 按用户授权配 true + −37.0,
+  /// front 保持 false 待其证据(票 07 步 4)。
+  double timestamp_offset_sec{0.0};
 };
 
 /// @brief Angle calibration tables for the Vanjee 750 (solid-state family).

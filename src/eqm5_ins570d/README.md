@@ -65,7 +65,7 @@ offset 62 是"XOR(0~61)"的局部校验位——若属实，未收全的 88B 帧
 
 ```bash
 # 0. 编译前先跑协议自测（不依赖 ROS，车机 g++ 即可）
-cd <本包目录> && bash selftest.sh          # 退出码 0 = 136 项断言全过
+cd <本包目录> && bash selftest.sh          # 退出码 0 = 断言全过（2026-12-02 实测 183 项；旧文 136 过时）
 
 # 1. 两个波特率各抓 5 分钟原始数据
 python3 tools/capture_verify.py --port /dev/ttysWK1 --baud 115200 --seconds 300
@@ -149,7 +149,7 @@ BEST_EFFORT 测试会直接失败（收不到任何消息）。
 | `frame_id` | `base_link` | 消息 header.frame_id |
 | `publish_twist` | `true` | 是否发布 TwistStamped |
 | `use_gps_time` | `true` | header.stamp 用帧内协议 GPS 时间（见「时间戳」）；关掉回退主机时间 |
-| `sync_host_clock` | `false` | 授时：用 GPS 时间步进校主机钟（需 root/CAP_SYS_TIME；见 docs/ins570d-授时与时基统一方案.md） |
+| `sync_host_clock` | `false` | 授时：用 GPS 时间步进校主机钟（需 root/CAP_SYS_TIME；见 docs/ins570d-授时与时基统一方案.md）。**生产编排默认不下发，仅应急**（2026-12-02 票 07 步 1：chrony 为系统钟唯一调节者，ADR-0004 第 4 条；开启须保授时门并先停其余传感器防跨步进） |
 | `sync_step_threshold_ms` | `200` | 步进阈值 ms：偏差超此值才步进 |
 
 串口：8N1、无流控、100ms 读超时；断线自动重连（指数退避 0.5s×2 封顶 5s），
@@ -198,7 +198,13 @@ T10~T13 用真实毒帧字节做回归 fixture）。门拦截的是**坏数据**
 链路统计中的 `gps_host_offset`（主机钟 − GPS 钟，+ = 主机快）常年可见两钟
 偏差；`sync_host_clock:=true`（需 root）时偏差超过 `sync_step_threshold_ms`
 （默认 200ms）即以 GPS 时间步进校主机钟，使雷达/相机等主机时基传感器与
-GPS 时基合并。完整上车流程见 `docs/ins570d-授时与时基统一方案.md`。
+GPS 时基合并（注：2026-12-02 票 07 步 4 起 left/right/rear 三台雷达已切
+设备采集时戳、不再走主机时基，front 仍收包戳待其自身证据——步进兜的是
+相机/CAN 等仍走主机钟的链路）。**2026-12-02 票 07 步 1 起生产编排默认不下发步进**（eqm5_all
+编排默认 `ins_sync_host_clock:=false`、`INS_SYNC_HOST_CLOCK` 默认 0；δ 测量
+照常每 5s 输出，授时归 v2 硬链 chrony，ADR-0004 第 4 条）——步进仅作应急
+恢复路径（保授时门，先停其余传感器防跨步进）。完整上车流程见
+`docs/ins570d-授时与时基统一方案.md`。
 
 ## 已知限制
 

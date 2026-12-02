@@ -3,13 +3,17 @@
 EQM5 全传感器一键启动（start_all_sensors.sh 的 ros2 launch 替代，见 ADR-0001）。
 
 编排与旧脚本一致（2026-11-11 起 radar/can 默认不启，见各自参数说明）：
-  1. INS 最先启动（sync_host_clock:=true，把主机钟步进校到 GPS），
+  1. INS 最先启动（默认不下发步进，sync_host_clock:=false；授时归 v2 硬链 chrony），
      输出 tee 到 ins_log 供授时门监看；
-  2. 授时门（timesync_gate.sh）等待步进/收敛放行，超时告警放行不阻塞出车；
+  2. 授时门（timesync_gate.sh）等待授时收敛放行（v1 δ 收敛判据不依赖步进行，
+     TIMESYNC_GATE_SOURCE=chrony 可切票 08 判据），超时告警放行不阻塞出车；
   3. 门放行后启动 camera / lidar（radar/can 需显式 :=true），其余传感器不跨时钟步进。
 
-回滚旧启动行为（不等门、不下发步进）：
-  ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_sync_host_clock:=false gate_timeout_s:=0
+两条特殊用法（语义不同，不得混用）：
+  - 数据链可用性模式（跳过门直接放行，不步进）：
+    ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_sync_host_clock:=false gate_timeout_s:=0
+  - 应急恢复步进（保门；先停已在跑的传感器/栈，INS 先步进、门放行后再起传感器）：
+    ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_sync_host_clock:=true
 
 与同包 sensors_all.launch.xml 的分工（防双入口漂移）：
   - 本文件 = 完整外场编排（start_all_sensors.sh 等价）：含相机 + 底盘 CAN；
@@ -67,8 +71,9 @@ def generate_launch_description():
     declarations = [
         DeclareLaunchArgument('ins_port', default_value='/dev/ttysWK1'),
         DeclareLaunchArgument('ins_baud', default_value='115200'),
-        DeclareLaunchArgument('ins_sync_host_clock', default_value='true',
-                              description='true=下发 sync_host_clock 步进校主机钟（旧 INS_SYNC_HOST_CLOCK=1）'),
+        DeclareLaunchArgument('ins_sync_host_clock', default_value='false',
+                              description='false=不下发步进（ADR-0004 第 4 条，chrony 为系统钟唯一调节者）；'
+                                          'true=应急手动步进（保门；先停其余传感器防跨步进，驱动仓票 10）'),
         DeclareLaunchArgument('gate_timeout_s', default_value='60',
                               description='授时门超时秒数（0=立即放行，等效旧 TIMESYNC_GATE=skip）'),
         DeclareLaunchArgument('gate_threshold_ms', default_value='200'),

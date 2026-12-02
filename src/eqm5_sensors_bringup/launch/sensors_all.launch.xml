@@ -4,7 +4,6 @@
 
   用法(容器内):
       ros2 launch eqm5_sensors_bringup sensors_all.launch.xml
-      ros2 launch eqm5_sensors_bringup sensors_all.launch.xml sync_host_clock:=true
 
   不含(有意为之):
   - 相机: 已迁标准包 src/eqm5_camera（ADR-0001）,单独
@@ -17,8 +16,13 @@
   LiDAR 驱动,同开会导致驱动双开(同组 UDP 数据被两个节点争抢)。本文件用于
   不拉 Autoware 栈的传感器采集/录包/联调场景。
 
-  时序提示: 上车建议先 sync_host_clock:=true 让授时步进完成后再挂其余传感器;
-  步进跳钟瞬间的 TF/时间跳变会被其他节点观测到(见 docs/ins570d-授时与时基统一方案.md)。
+  时序提示: 默认 sync_host_clock:=false 不下发步进,授时归 v2 硬链 chrony(ADR-0004 第 4 条,票 07 步1 已落地)。
+  本文件为无授时门的单启路径——授时门只在 eqm5_all.launch.py 编排层(INS 先启,timesync_gate.sh 进程退出
+  后才起其余组件);单启本文件时雷达驱动与 INS 同时启动、无门兜底。应急恢复步进走保门路径
+  `ros2 launch eqm5_sensors_bringup eqm5_all.launch.py ins_sync_host_clock:=true`(保授时门,须先停其余
+  传感器防跨步进;与驱动仓 README「应急恢复步进」条同口径)。确要用本文件单启 + sync_host_clock:=true,
+  同样须先停其余传感器——步进跳钟瞬间的 TF/时间跳变会被已启动节点观测到(2026-11-11 事故形态,
+  见 docs/ins570d-授时与时基统一方案.md)。
 
   雷达默认不启(2026-11-11 实证): 当前栈 perception_mode:=lidar,
   /sensing/radar/* 订阅者恒 0,socket_can_receiver + 2x ars408 ≈ 27% CPU 纯死重;
@@ -26,7 +30,7 @@
 -->
 <launch>
   <arg name="sync_host_clock" default="false"
-       description="INS GPS 步进校主机钟(容器 privileged 已具备 CAP_SYS_TIME);上车建议 true"/>
+       description="INS GPS 步进校主机钟(容器 privileged 已具备 CAP_SYS_TIME);默认 false 不下发步进(ADR-0004 第 4 条,票 07),true 仅应急恢复步进——本文件无授时门,保门应急路径是 eqm5_all.launch.py ins_sync_host_clock:=true;单启本文件加 true 须先停其余传感器防跨步进"/>
   <arg name="sync_step_threshold_ms" default="200" description="步进阈值,与 INS 节点默认对齐"/>
   <arg name="ins_serial_port" default="/dev/ttysWK1"/>
   <arg name="ins_baudrate" default="115200"/>

@@ -7,9 +7,9 @@
   时间戳语义 = 本周期第一个点测距产生时刻（Unix epoch，PTP 同步后为 GPS 时基）
   750E 状态包（~85B，每秒自发）：字节 72 = 时间同步状态（手册枚举 0/1=NTP，PTP 值待实测）
 
-输出：stdout 人类可读行 + /tmp/lidar_probe.jsonl 逐包落盘。
+输出：stdout 人类可读行 + jsonl 逐包落盘（缺省 /tmp/lidar_probe.jsonl）。
 判读：clock_source 1=内部自由钟（未同步）3=PTP 4=gPTP；时间戳与主机钟差值即包钟偏差。
-用法：python3 -I probe_lidar_clock.py [监听秒数，默认 0=常驻]
+用法：python3 -I probe_lidar_clock.py [监听秒数，默认 0=常驻] [jsonl输出路径，默认 /tmp/lidar_probe.jsonl]
 """
 import socket
 import selectors
@@ -21,6 +21,11 @@ from datetime import datetime, timezone
 
 PORTS = {2001: "760-front", 3001: "760-rear", 4001: "750-left", 5001: "750-right"}
 DURATION = float(sys.argv[1]) if len(sys.argv) > 1 else 0.0  # 0 = 常驻
+# 输出路径可选（第 2 参，2026-12-02 补：run_probe.sh 传自定义路径时旧版硬编码
+# /tmp/lidar_probe.jsonl 导致判定脚本报 FileNotFoundError，见
+# autoware_eqm5/.scratch/lidar-time-sync/runs/20261202-lidar-offset-remeasure/analysis.md）。
+# 缺省不变保持向后兼容；仍为追加写，旧文件由 run_probe.sh 负责挪走
+OUT_PATH = sys.argv[2] if len(sys.argv) > 2 else "/tmp/lidar_probe.jsonl"
 
 CLK = {1: "内部自由钟", 2: "NTP", 3: "PTP", 4: "gPTP", 5: "GPS"}
 
@@ -37,7 +42,7 @@ for p, name in PORTS.items():
     except OSError as e:
         print(f"[skip] :{p} bind 失败（{e}）——驱动在跑时端口被占，改用 ros2 packets 话题", flush=True)
 
-jsonl = open("/tmp/lidar_probe.jsonl", "a", buffering=1)
+jsonl = open(OUT_PATH, "a", buffering=1)
 start = time.monotonic()
 seen = {}
 
@@ -97,4 +102,4 @@ while running:
                   f" 时间同步状态={rec['time_sync_status']}", flush=True)
     if deadline and time.monotonic() > deadline:
         running = False
-print("[done] 探测结束，逐包数据在 /tmp/lidar_probe.jsonl", flush=True)
+print(f"[done] 探测结束，逐包数据在 {OUT_PATH}", flush=True)

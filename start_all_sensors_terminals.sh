@@ -11,7 +11,8 @@
 #
 # 授时编排(无参数全启时): INS 标签最先打开, 其余标签在"授时完成门"放行后才开,
 # 让跟随主机钟的雷达/相机/毫米波不跨越 INS 的时钟步进(票 01)。可用环境变量:
-#   INS_SYNC_HOST_CLOCK=1       全启时是否下发 sync_host_clock(0=不下发,回滚旧行为)
+#   INS_SYNC_HOST_CLOCK=0       全启时是否下发 sync_host_clock: 默认 0=不下发(授时归 v2 硬链 chrony,
+#                               ADR-0004 第 4 条,票 07/驱动仓票 10); 1=应急手动步进(保门, 先停其余传感器防跨步进)
 #   TIMESYNC_GATE=wait          授时门: wait=等待(默认) skip=跳过等待
 #   TIMESYNC_GATE_TIMEOUT_S=60  授时门超时(秒), 超时告警放行不阻塞出车
 #   TIMESYNC_GATE_THRESHOLD_MS=200  授时门收敛阈值(ms), 与 sync_step_threshold_ms 对齐
@@ -41,7 +42,7 @@ CAMERA_FPS_CAP="${CAMERA_FPS_CAP:-10}"
 INS_PORT="${INS_PORT:-/dev/ttysWK1}"
 INS_BAUD="${INS_BAUD:-115200}"
 CAN_MODE="${CAN_MODE:-0}"
-INS_SYNC_HOST_CLOCK="${INS_SYNC_HOST_CLOCK:-1}"
+INS_SYNC_HOST_CLOCK="${INS_SYNC_HOST_CLOCK:-0}"
 TIMESYNC_GATE="${TIMESYNC_GATE:-wait}"
 TIMESYNC_GATE_TIMEOUT_S="${TIMESYNC_GATE_TIMEOUT_S:-60}"
 TIMESYNC_GATE_THRESHOLD_MS="${TIMESYNC_GATE_THRESHOLD_MS:-200}"
@@ -119,14 +120,16 @@ start_radar() {
     already_running radar && { log "radar 已在运行, 跳过"; return 0; }
     keep_open "EQM5-4毫米波雷达" "${ROS_PRE} ros2 launch pe_ars408_ros ars408.launch.py"
 }
-# 可选参数 $1: sync_host_clock 取值(true/false)。全启授时编排传入以开启步进；
+# 可选参数 $1: sync_host_clock 取值(true/false)。全启编排默认传 false——
+# INS_SYNC_HOST_CLOCK 默认 0 不下发步进(2026-12-02 票 07 步 1, 授时归 chrony)；
+# 显式置 1 才传 true, 走应急恢复步进(保门, 先停其余传感器防跨步进)。
 # 单独启动 ins 不传，保持节点默认(false)——单独启动用法行为不变。
 start_ins() {
     already_running ins && { log "ins 已在运行, 跳过"; return 0; }
     local sync_arg=""
     if [ $# -ge 1 ] && [ -n "$1" ]; then
         sync_arg="sync_host_clock:=$1"
-        log "授时: 本次启动下发 sync_host_clock=$1 (步进校主机钟)"
+        log "授时: 本次启动下发 sync_host_clock=$1 (应急步进校主机钟; 全启默认不下发, 票 07)"
     fi
     # INS 输出同时上屏与落盘, 供授时门监看; 清掉上一轮旧行, 防陈旧步进记录误放行
     : >"$LOG_DIR/ins.log"
@@ -190,7 +193,9 @@ case "$ACTION" in
         log "提示: 相机标签可能需要输入一次 sudo 密码; 关闭整个窗口即全部停止"
         if [ "$COMPONENTS" = "camera lidar radar ins can" ]; then
             # 授时编排(票 01): INS 标签最先 → 授时门放行 → 其余标签。
-            # 完全回滚旧启动行为: INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip
+            # 票 07 起默认 INS_SYNC_HOST_CLOCK=0(不下发步进,授时归 chrony,驱动仓票 10)。
+            # INS_SYNC_HOST_CLOCK=0 TIMESYNC_GATE=skip = 跳过门直接放行(数据链可用性模式,本就不步进);
+            # 应急恢复步进: INS_SYNC_HOST_CLOCK=1(保门,先停已在跑的传感器/栈再重启编排)
             ins_sync="false"
             [ "$INS_SYNC_HOST_CLOCK" = "1" ] && ins_sync="true"
             start_ins "$ins_sync"

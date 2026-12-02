@@ -3,6 +3,13 @@
 > 2026-10-26 制定。配套代码：本仓库 main 分支（含 GPS 打戳 + δ 测量 + 步进授时）。
 > 执行人上车按顺序做即可，全程预计 30~60 分钟（不含部署）。
 
+> **2026-12-02 状态注（票 07）**：本文为设计史文档，下文默认值按当时设计写成。
+> 现状：INS 生产编排默认不下发步进（`INS_SYNC_HOST_CLOCK` 默认 0 / `ins_sync_host_clock`
+> 默认 false，票 07 步 1 已落地，步进退为应急 fallback）；雷达 `use_sensor_time`
+> 切换能力已落地（`decoder.timestamp_offset_sec` 可用，票 07 步 2），且 left/right/rear
+> 三台已于 2026-12-02 经用户授权翻转为 `true`（不配置 offset：GM utc_offset 0 下雷达原生输出 UTC，2026-12-02 14:10 实证），
+> front 仍 false 待其自身证据（票 07 步 4）。以下各参数表已逐行加注，正文不改写。
+
 ## 1. 背景：为什么现在必须管授时
 
 车上的时间来源现状：
@@ -158,7 +165,7 @@ timeout -s INT 60 ros2 bag record -o /tmp/timesync_check \
 | `use_gps_time` | `true` | IMU/fix 等消息用 GPS 时间打戳 |
 | `sync_host_clock` | `false` | 用 GPS 时间步进校主机钟（需 CAP_SYS_TIME） |
 | `sync_step_threshold_ms` | `200` | 步进阈值 |
-| `INS_SYNC_HOST_CLOCK` | `1` | 一键启动全启时下发 `sync_host_clock`（0=不下发，回滚） |
+| `INS_SYNC_HOST_CLOCK` | `1` | 一键启动全启时下发 `sync_host_clock`（0=不下发，回滚）**（2026-12-02 票 07 步 1：已落地默认 0/不下发，步进仅应急）** |
 | `TIMESYNC_GATE` | `wait` | 授时门：`wait`=等待授时完成，`skip`=跳过等待 |
 | `TIMESYNC_GATE_TIMEOUT_S` | `60` | 授时门超时（秒），超时告警放行不阻塞出车 |
 | `TIMESYNC_GATE_THRESHOLD_MS` | `200` | 授时门收敛阈值（ms），与 `sync_step_threshold_ms` 对齐 |
@@ -204,8 +211,13 @@ timeout -s INT 60 ros2 bag record -o /tmp/timesync_check \
 INS570D GPS ──(INS 消息打戳, use_gps_time)──> IMU/fix/twist/heading 话题
      │
      └─(sync_host_clock 步进, 阈值 200ms)──> Jetson 主机钟
+              │   [2026-12-02 注: 票 07 步 1 起生产编排默认不下发步进(默认 false/0),
+              │    步进保留为应急 fallback]
               ├─ 4×Vanjee 点云: UDP 收包时刻（主机钟）
               │    └─ 可选设备时间: use_sensor_time（等 D1 判定，默认 false）
+              │       [2026-12-02 注: 票 07 步 2 切换能力落地(timestamp_offset_sec
+              │        可用), 步 4 用户授权翻转——left/right/rear=true(无offset,GM utc_offset 0),
+              │        front 仍 false 待其自身证据]
               ├─ 7×GMSL 相机: 设备采集时刻（主机钟）──可选取;
               │    └─ 常数补偿 CAMERA_STAMP_OFFSET_NS（默认 0）
               ├─ 2×ARS408: now()（主机钟，周期快照发布时刻；spec 可选项"提前
@@ -224,14 +236,14 @@ timeout 三路径 + `--skip`）。terminals 版 INS 为 1 号标签，输出 tee
 | 参数/开关 | 默认 | 作用 | 回滚方式 |
 |---|---|---|---|
 | `use_gps_time` | `true` | INS 消息用 GPS 时间打戳 | launch `use_gps_time:=false` |
-| `sync_host_clock` | `false`（全启时启动脚本下发 `true`） | GPS 步进校主机钟 | `INS_SYNC_HOST_CLOCK=0` |
+| `sync_host_clock` | `false`（全启时启动脚本下发 `true`） | GPS 步进校主机钟 | `INS_SYNC_HOST_CLOCK=0` **（2026-12-02 票 07 步 1：全启已默认不下发——编排 launch `ins_sync_host_clock` 默认 false、`INS_SYNC_HOST_CLOCK` 默认 0，下发仅应急）** |
 | `sync_step_threshold_ms` | `200` | 步进阈值 | — |
-| `INS_SYNC_HOST_CLOCK` | `1` | 全启是否下发 sync_host_clock | `=0` |
+| `INS_SYNC_HOST_CLOCK` | `1` | 全启是否下发 sync_host_clock | `=0` **（2026-12-02 票 07 步 1：已落地默认 0）** |
 | `TIMESYNC_GATE` | `wait` | 授时门（wait/skip） | `=skip` |
 | `TIMESYNC_GATE_TIMEOUT_S` | `60` | 门超时告警放行 | — |
 | `TIMESYNC_GATE_THRESHOLD_MS` | `200` | 门收敛阈值 | — |
 | `TIMESYNC_GATE_SOURCE`（环境变量，v2 票 08） | `ins` | 门判据：`chrony`=等 GPSD/PPS refclock 锁定（`#* ` 行形态），默认 `ins` 保持 v1 | unset |
-| `use_sensor_time`（雷达×4 yaml） | `false` | 雷达用包内设备时间 | 保持 false（D1 未判前勿动；判据升级见票 02） |
+| `use_sensor_time`（雷达×4 yaml） | `false` | 雷达用包内设备时间 | 保持 false（D1 未判前勿动；判据升级见票 02）**（2026-12-02 票 07：步 2 切换能力已落地——`decoder.timestamp_offset_sec` 可用、clock_source 失锁告警已接；步 4 用户授权翻转——left/right/rear 三台已切 `true`（不配置 offset，GM utc_offset 0 下原生 UTC），front 保持 false 待其自身证据，「默认 false=上线行为」自此仅对 front 成立；仅 GM 声明回到 37 时才取 -37.0；回滚 = 已切 yaml 改回 false，重启驱动即生效，symlink-install）** |
 | `CAMERA_STAMP_OFFSET_NS`（环境变量） | 未设(=0) | 相机戳整体平移(纳秒) | unset |
 | chrony | ~~建议 disable~~ **已反转**（D2，§7.3）：GPSD+PPS 单源已部署（2026-11-06） | 见 §7 | 恢复备份 `chrony.conf.bak.*` |
 | setcap CAP_SYS_TIME | ~~待部署~~ **已降级**（§7.3）：仅 fallback 需要 | — | — |
@@ -382,7 +394,7 @@ GPS 芯片（ATGM332D，蘑菇头天线）仅作台架调试与 ① 期软件栈
 2. **结果**：既有录包 + `tools/timesync_check.py` 快检不劣于现行基线
    （2026-10-26：lidar−IMU mean≈5ms/max≈10ms/无漂移）。**≥10min 正式 δ 基线
    （`timesync_report.py`）待有录包条件时回填**（2026-11-05 暂无录包条件）。
-3. **回归**：INS selftest 136 项、授时门 `test_*.sh`、ARS408 selftest 全过。
+3. **回归**：INS selftest（2026-12-02 实测 183 项全过；旧文 136 过时）、授时门 `test_*.sh`、ARS408 selftest 全过。
 
 ### 7.6 待确认事实清单（与票的挂靠）
 

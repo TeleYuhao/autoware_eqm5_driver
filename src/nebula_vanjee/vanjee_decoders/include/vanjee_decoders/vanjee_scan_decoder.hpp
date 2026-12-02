@@ -41,6 +41,14 @@ struct VanjeePacketMetadata
   uint64_t packet_timestamp_ns{};
   /// Whether a scan completed with this packet
   bool did_scan_complete{false};
+  /// TimestampInfo clock_source byte (packet[39]); 3 = PTP(见
+  /// VANJEE_CLOCK_SOURCE_PTP)。票 07 B4:由 wrapper 消费做失锁节流告警,
+  /// 失锁不得无声。
+  uint8_t clock_source{};
+  /// select_timestamp() 的返回值(本 scan 的基准时戳;use_sensor_time=true 时
+  /// 已含 timestamp_offset_sec 换算,false 时为主机收包戳)。票 07 票外加固:
+  /// wrapper 时间尺度合理性门消费——换算仍单点在 decoder,wrapper 不重复换算。
+  uint64_t selected_scan_timestamp_ns{};
 };
 
 /// @brief Result of one unpack() call
