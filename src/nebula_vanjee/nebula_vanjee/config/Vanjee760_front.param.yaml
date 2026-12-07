@@ -24,10 +24,17 @@
       max_range: 260.0
       # Dual = both echoes; First = first echo only (vendor publish_mode 0)
       return_mode: Dual
-      # 前雷达疑似故障、未上电、无自身锁定证据,保持主机收包戳;恢复后先只读核对
-      # 设备侧 utc_offset(POST http://192.168.10.20/customer/devparam?op=query)须为 0
-      # (GM 已声明 utc_offset 0,设备侧为 37 的 760A 会反向偏 -37s),再单独翻转;翻转后无需 offset 配置
-      use_sensor_time: false
+      # 2026-12-04 已切换为设备采集时戳(票 07;用户当日授权,前置=设备侧只读核对通过)。
+      # 设备侧 utc_offset=0(devparam 只读查询 12-04:utc_offset 0/ptp_switch 0/time_switch 0,与 rear 12-02 同状态)。
+      # 驱动侧不需要任何 offset:GM 的 ptp-eno1.conf utc_offset 已为 0(PHC 走 UTC,声明 0 才与之一致),
+      # 雷达原生输出 UTC。timestamp_offset_sec 保持驱动默认 0.0,不在此配置。
+      # 760A 设备侧 UTC偏移值 utc_offset 须保持 0(=37 会反向偏 -37s);若 GM 的 utc_offset 被改回 37,
+      # 驱动的"时间尺度合理性门"会报 ERROR:要么把 GM 改回 0,要么在此加 timestamp_offset_sec: -37.0。
+      # 回滚本行:use_sensor_time 改回 false。
+      # 锁定判据补测状态:12-04 上游 GNSS→CPLD 授时腿断(CPLD fallback RMC 2020-01-01/V,gpsd mode:1,
+      # chrony 未锁、门控正确拦住 phc2sys)——时钟源=3 与时间尺度判定已在当日 90s 探针核验,|斜率|≤10ppm
+      # 正式判据待上游恢复后以 180s 窗补测(见票 07 Comments)。
+      use_sensor_time: true
       azimuth_min_deg: 0.0
       azimuth_max_deg: 360.0
 
