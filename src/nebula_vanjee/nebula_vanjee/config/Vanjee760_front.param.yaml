@@ -38,6 +38,14 @@
       azimuth_min_deg: 0.0
       azimuth_max_deg: 360.0
 
+    # 话题发布开关(0f62069 publish.*,12-07 重编启用):关掉 legacy 对照口与 debug 耗时口,
+    # 保持既有三话题形态——pointcloud_raw_ex=感知输入, pointcloud_raw=对照, vanjee_packets=回放/包级诊断。
+    # aw_points/aw_points_ex 生产无人消费;debug/* 为逐环节耗时口。重开任一项置 true 并重启驱动。
+    publish:
+      aw_points: false
+      aw_points_ex: false
+      debug: false
+
     diagnostics:
       pointcloud_publish_rate:
         frequency_ok:
