@@ -31,19 +31,22 @@
       # 760A 设备侧 UTC偏移值 utc_offset 须保持 0(=37 会反向偏 -37s);若 GM 的 utc_offset 被改回 37,
       # 驱动的"时间尺度合理性门"会报 ERROR:要么把 GM 改回 0,要么在此加 timestamp_offset_sec: -37.0。
       # 回滚本行:use_sensor_time 改回 false。
-      # 锁定判据补测状态:12-04 上游 GNSS→CPLD 授时腿断(CPLD fallback RMC 2020-01-01/V,gpsd mode:1,
-      # chrony 未锁、门控正确拦住 phc2sys)——时钟源=3 与时间尺度判定已在当日 90s 探针核验,|斜率|≤10ppm
-      # 正式判据待上游恢复后以 180s 窗补测(见票 07 Comments)。
+      # 锁定判据:12-07 180s 正式窗通过(+4.65ppm,时钟源=3×100%);12-04 曾因上游 GNSS→CPLD
+      # 授时腿断欠据(CPLD fallback RMC 2020-01-01/V),当日恢复,见票 07 Comments。
       use_sensor_time: true
       azimuth_min_deg: 0.0
       azimuth_max_deg: 360.0
 
-    # 话题发布开关(0f62069 publish.*,12-07 重编启用):关掉 legacy 对照口与 debug 耗时口,
-    # 保持既有三话题形态——pointcloud_raw_ex=感知输入, pointcloud_raw=对照, vanjee_packets=回放/包级诊断。
-    # aw_points/aw_points_ex 生产无人消费;debug/* 为逐环节耗时口。重开任一项置 true 并重启驱动。
+    # 话题发布开关(0f62069 publish.*,12-07 重编启用;两个会话的同名块已合并为单一键):
+    # aw_points/aw_points_ex=legacy 对照口,生产无人消费,关;
+    # debug/*=逐环节耗时口,关;pointcloud_raw=对照输出,留;
+    # packets=离线回放/包级诊断载体,留(发布侧订阅门控,零订阅时闲时开销为零)。
+    # 重开任一项置 true 并重启驱动。全量录包仍勿用 -a。
     publish:
       aw_points: false
       aw_points_ex: false
+      pointcloud_raw: true
+      packets: true
       debug: false
 
     diagnostics:
@@ -57,15 +60,3 @@
         num_frame_transition: 1
       packet_liveness:
         timeout_ms: 1000
-
-    # Optional output topics. Autoware 1.8.0 consumes only vanjee_points
-    # (remapped to pointcloud_raw_ex); the AW legacy layouts stay disabled so
-    # they do not appear in the graph. pointcloud_raw is kept for the
-    # four-lidar self-test / vendor comparison; packets for replay + probe
-    # (internally subscription-gated, so idle cost is zero).
-    publish:
-      aw_points: false
-      aw_points_ex: false
-      pointcloud_raw: true
-      packets: true
-      debug: false

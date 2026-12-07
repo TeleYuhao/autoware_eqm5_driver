@@ -35,12 +35,16 @@
       azimuth_min_deg: 0.0
       azimuth_max_deg: 360.0
 
-    # 话题发布开关(0f62069 publish.*,12-07 重编启用):关掉 legacy 对照口与 debug 耗时口,
-    # 保持既有三话题形态——pointcloud_raw_ex=感知输入, pointcloud_raw=对照, vanjee_packets=回放/包级诊断。
-    # aw_points/aw_points_ex 生产无人消费;debug/* 为逐环节耗时口。重开任一项置 true 并重启驱动。
+    # 话题发布开关(0f62069 publish.*,12-07 重编启用;两个会话的同名块已合并为单一键):
+    # aw_points/aw_points_ex=legacy 对照口,生产无人消费,关;
+    # debug/*=逐环节耗时口,关;pointcloud_raw=对照输出,留;
+    # packets=离线回放/包级诊断载体,留(发布侧订阅门控,零订阅时闲时开销为零)。
+    # 重开任一项置 true 并重启驱动。全量录包仍勿用 -a。
     publish:
       aw_points: false
       aw_points_ex: false
+      pointcloud_raw: true
+      packets: true
       debug: false
 
     diagnostics:
@@ -54,15 +58,3 @@
         num_frame_transition: 1
       packet_liveness:
         timeout_ms: 1000
-
-    # Optional output topics. Autoware 1.8.0 consumes only vanjee_points
-    # (remapped to pointcloud_raw_ex); the AW legacy layouts stay disabled so
-    # they do not appear in the graph. pointcloud_raw is kept for the
-    # four-lidar self-test / vendor comparison; packets for replay + probe
-    # (internally subscription-gated, so idle cost is zero).
-    publish:
-      aw_points: false
-      aw_points_ex: false
-      pointcloud_raw: true
-      packets: true
-      debug: false
