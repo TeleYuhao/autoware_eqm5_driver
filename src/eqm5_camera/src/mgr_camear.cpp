@@ -125,7 +125,7 @@ void CCameraMgr::callbackImage(
 
   // 逐帧延迟日志默认关（7路×10fps ≈ 70行/秒刷屏，vin_log.h 宏无级别开关且
   // 是 vendor 文件不可改）；环境变量 CAMERA_FRAME_LOG=1 打开（延迟标定用，
-  // 配套工具 camera_drive/tools/calib_camera_latency.py）
+  // 配套工具 tools/calib/calib_camera_latency.py）
   static const bool s_frame_log_on =
     []() {
       const char * env = std::getenv("CAMERA_FRAME_LOG");

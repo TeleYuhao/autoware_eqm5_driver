@@ -5,7 +5,7 @@
  * 取值优先级：ROS 参数 stamp_offset_ns 非 0 时用它；否则回退环境变量
  * CAMERA_STAMP_OFFSET_NS（兼容旧调用方式，默认 0 = 不补偿，回滚安全）。
  * 正值把发布时间戳整体后移（晚），负值整体前移（早）；camera_info 与图像
- * 同一时间戳，随之同步平移。标定工具：camera_drive/tools/calib_camera_latency.py。
+ * 同一时间戳，随之同步平移。标定工具：tools/calib/calib_camera_latency.py。
  */
 #include <cstdlib>
 #include <ctime>

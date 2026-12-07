@@ -13,7 +13,7 @@
  *
  * ⚠ 上车核对清单（本机无 wrapper 源码，两处签名以车端
  *   autoware_core/common/autoware_agnocast_wrapper/README.md 为准，见
- *   docs/容器化与agnocast车测指南.md §6）：
+ *   docs/archive/容器化与agnocast车测指南.md §6）：
  *   ① agnocast.hpp 的包含路径（agnocast 包 or wrapper 导出）
  *   ② agnocast::create_publisher / borrow_loaned_message 的签名与本文件
  *      use_agnocast_impl() 内三行的匹配（不一致时只需改这一个函数）

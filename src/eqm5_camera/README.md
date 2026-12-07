@@ -2,15 +2,14 @@
 
 红旗 EQM5 的 7 路 GMSL 相机（TZTEK SDK）标准 ROS 2 功能包，自
 `camera_drive/demo` 的 `ros2_demo` 重构而来（迁移背景与决策见
-`docs/adr/0001-*.md` 与 `camera_drive/camera_drive_ros2_修改说明.md`）。
+`docs/adr/0001-*.md`）。
 
 - **单节点** `tztek_camera_node`：7 对 `image + camera_info` publisher。
   线程模型（票 27 解耦改造，2026-11-12）：**采集回调只做限流 + YUY2→I420
   转换入帧池**（`include/eqm5_camera/frame_pool.hpp`，有界、满丢本帧保时序），
   **JPEG 送编由独立编码线程异步完成**，DDS 发布也不在采集回调线程——
   V4L2 仅 2 块 DMA 缓冲，`JPEGENC_InputData` 编码器忙时可阻塞，留在采集
-  线程会反压 VI overrun 静默停帧（前科 `camera_drive_ros2_修改说明.md` §6.2；
-  raw 链线程口径见 `src/mgr_camera_raw.h` 头注释）
+  线程会反压 VI overrun 静默停帧（raw 链线程口径见 `src/mgr_camera_raw.h` 头注释）
 - 话题按 Autoware 规范：`/sensing/camera/camera_0N/image/compressed`（jpeg，缺省）、
   `/sensing/camera/camera_0N/image_raw`（raw rgb8 直喂）、`.../camera_info`
 - frame_id `camera_0N_optical_link`；内参硬编码于
@@ -48,10 +47,10 @@ ros2 launch eqm5_camera camera.launch.py format:=raw      # raw rgb8 直喂
 | 参数 | 缺省 | 说明 |
 |---|---|---|
 | `mask` | `223` | 相机掩码（2^pipeid 之和；223=端口 {0,1,2,3,4,6,7}）；`<=0` 回退 0..3（旧版语义） |
-| `fps_cap` | `10` | 发布帧率上限 fps（`<=0` 不限流）；只丢发布帧，采集帧率（远端权威配置已定 `trig_fps=10`）不变 |
+| `fps_cap` | `10` | 发布帧率上限 fps（`<=0` 不限流）；只丢发布帧，采集帧率（`hb_j5dev.json` 硬件触发 `trig_fps=30`）不变 |
 | `format` | `jpeg` | `jpeg`（硬件编码压缩，录包）/ `raw`（rgb8 直喂感知，带宽≈6MB/帧） |
 | `config_path` | 包内 `config/hb_j5dev.json` | SDK 端口表；不再依赖 CWD |
-| `stamp_offset_ns` | `0` | 时间戳常数补偿；`0` 时回退环境变量 `CAMERA_STAMP_OFFSET_NS`（标定工具 `camera_drive/tools/calib_camera_latency.py`） |
+| `stamp_offset_ns` | `0` | 时间戳常数补偿；`0` 时回退环境变量 `CAMERA_STAMP_OFFSET_NS`（标定工具 `tools/calib/calib_camera_latency.py`） |
 | `qos_reliable` | `true` | 发布 QoS；`false`=best_effort（SensorDataQoS 口径） |
 | `qos_depth` | `2` | 发布 QoS 队列深度 |
 
@@ -92,22 +91,18 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true gate_log:=/tmp/eqm5_ins
 `eqm5_sensors_bringup eqm5_all.launch.py` 已内置该编排（INS 先启 → tee → 门 → 全组件），
 单独用相机时无需关心。
 
-## raw 直喂注意事项（修改⑤口径）
+## raw 直喂注意事项（接 Autoware 感知）
 
-- CycloneDDS **必须开 SharedMemory**（7 路 raw 10fps ≈ 430MB/s 回环）；
-- Autoware 侧切换清单（解压链退场、`image_raw0..2` 重映射、
-  `point_project_to_unrectified_image: true`）见
-  `camera_drive/camera_drive_ros2_修改说明.md` §修改⑤；
-- **切换期解压链与 raw 不能同跑**（`image_raw` 话题会双发冲突）。
+- **DDS SharedMemory**：7 路 raw 10fps ≈ 430MB/s 回环（3 检测相机 ≈ 190MB/s），CycloneDDS 必须开启 SharedMemory。
+- **禁止与解压链同跑**：启用 `format:=raw` 时须下线 Autoware 侧 `eqm5_camera_decompress`，否则两路同发 `/sensing/camera/camera_0N/image_raw` 冲突。
+- **Autoware 侧对接要点**：感知 `tier4_perception_component.launch.xml` 的 `image_raw0..2` 指向 `/sensing/camera/camera_0N/image_raw`、`fusion_common.param.yaml` 开启 `point_project_to_unrectified_image: true`；若接入 rectify，`camera_info` 畸变模型按 `camera_01~03`=`rational_polynomial`（D=8）、`camera_04~07`=`equidistant`（D=4）。
 
-## 容器与 agnocast（车测）
+## 容器与 agnocast（归档参考）
 
 - DDS/agnocast 双路径发布器已内置：编译期 `-DEQM5_AGNOCAST=ON` + 运行期
   `ENABLE_AGNOCAST=1` 切换（缺省纯 DDS，行为与历史逐位一致）；agnocast 触点
-  隔离在 `src/eqm5_camera/src/agnocast_transport.hpp`（含上车核对清单）
-- 车测全流程（容器透传、DDS 基线卡、A/B 判据、票 14 复测、回滚）：
-  **`docs/容器化与agnocast车测指南.md`**；透传清单：`container/device-passthrough.md`；
-  容器内自检：`container/check_env.sh`；架构决策：`docs/adr/0002`
+  隔离在 `src/eqm5_camera/src/agnocast_transport.hpp`。
+- 车测卡与设备透传历史参考已归档至 `docs/archive/容器化与agnocast车测指南.md` 与 `docs/archive/device-passthrough.md`；容器内自检：`container/check_env.sh`；架构决策：`docs/adr/0002`。
 
 ## 测试与守卫
 
@@ -129,7 +124,7 @@ YUY2→I420→rgb8 两步（与旧版逐位一致）。
 2. JPEG 链时间戳借 FIFO 队列传递（旧版借"文件名字符串+sscanf"传同一值，
    等价改造无磁盘 IO）；SDK `JPEGENC_MODE_MEMORY` 内存回调改造已落票
   `.scratch/perf-headroom/issues/16-camera-jpegenc-memory-mode.md`（wontfix 候选）。
-3. `camera_drive/demo/ros2_demo` 二进制保留未删（等上车确认后清理）。
+3. 已废弃的 `camera_drive/demo/ros2_demo` 二进制已清理移除。
 4. 上车验收清单：出图实景终验 camera_0N 物理对应（必要时调内参表行序）；raw 模式 ≥60s 长稳
    重点观察第 8~10s 是否停帧（`ros2 topic hz`）；重启后免 sudo 直起（udev 生效）；
    `ros2 topic hz /sensing/camera/camera_01/image/compressed` ≈ fps_cap。

@@ -52,40 +52,33 @@ offset 62 是"XOR(0~61)"的局部校验位——若属实，未收全的 88B 帧
 ≤25 字节 ≈ 115200 波特下 2ms），对两种实机行为都正确；抓包/自测的流尾部用
 `Parser::flush()` 兜底。明天抓包如发现实机 63/88 判定异常，先看这里。
 
-## 波特率矛盾与明天验证流程
+## 波特率定版与抓包验证流程
 
-背景：本车预期 **63B@150Hz@115200**（63×150×10 = 94.5 kbit/s，占 115200 线路
-82%；88B@150Hz 需 132 kbit/s，必须 230400）——但 eqm5 既有参考 launch 写
-**230400**。两个波特率均已做成参数，以抓包实测为准。
-**2026-10-13 / 11-04 两次抓包实测口径：实机为 88B@100Hz@115200**（tow 步进
-每帧整 40 tick=10ms，带宽占用 ~78%），上述 150Hz 预期作废；帧率判读以 tow
-步进为准，勿按字节数÷波特率估（统计口径见 tools/capture_verify.py 的局限）。
+历史背景：曾按参考 launch 预设 **230400** 或预期 **63B@150Hz@115200**，两档波特率均已保留为 launch 参数。
+**实机定版口径：88B@100Hz@115200**（tow 步进每帧整 40 tick=10ms，带宽占用 ~78%）；帧率判读以 tow 步进为准，勿按字节数÷波特率估算。
 
-上车流程（按序）：
+验证流程（在 `src/eqm5_ins570d` 目录执行）：
 
 ```bash
-# 0. 编译前先跑协议自测（不依赖 ROS，车机 g++ 即可）
-cd <本包目录> && bash selftest.sh          # 退出码 0 = 断言全过（2026-12-02 实测 183 项；旧文 136 过时）
+# 0. 编译前先跑协议自测（不依赖 ROS，g++ 即可）
+bash selftest.sh                          # 退出码 0 = 183 项断言全过
 
-# 1. 两个波特率各抓 5 分钟原始数据
+# 1. 抓包校验（按需对比 115200 / 230400）
 python3 tools/capture_verify.py --port /dev/ttysWK1 --baud 115200 --seconds 300
-python3 tools/capture_verify.py --port /dev/ttysWK1 --baud 230400 --seconds 300
-#    看输出：XOR 通过率应 ~100%，帧率应 ~150Hz，带宽占用 <100%，
-#    "两档均失败"应接近 0（多 = 误码/波特率错）。正确的波特率下帧率才有意义；
-#    错误波特率下通常一帧都找不到（符号率不匹配 → 字节全是错的）。
+#    正常实机应为 XOR 通过率 ~100%、帧率 ~100 Hz、"两档均失败"接近 0。
 
 # 1.5 离线数值级分析（异常值定位：字段分布/GPS 时间/跳变/毒帧门口径复核；
 #      退出码 2 = 存在 L1 口径异常帧，即驱动会拒收的毒帧）
 python3 tools/analyze_values.py ins570d_capture_*.bin
 
-# 2. （可选，设备没到位时验证整条链路）PTY 全链路测试
+# 2. （可选，无硬件链路验证）PTY 全链路测试
 python3 tools/pty_loopback_test.py
 
-# 3. 编译 + 启动（baud 按第 1 步结论改）
-cd <工作空间根> && colcon build --packages-select eqm5_ins570d
+# 3. 编译 + 启动
+cd <工作空间根> && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release --packages-select eqm5_ins570d
 source install/setup.bash
 ros2 launch eqm5_ins570d ins570d.launch.py baudrate:=115200
-ros2 topic hz /sensing/imu/imu_data        # 期望 ~150Hz
+ros2 topic hz /sensing/imu/imu_data        # 期望 ~100 Hz
 ros2 topic echo /sensing/gnss/fix --once   # 检查经纬度/状态
 ```
 
@@ -121,8 +114,7 @@ BEST_EFFORT 订阅（其他传感器链组件）均兼容（RELIABLE 发布可�
 复现实测的命令（容器内）：
 
 ```bash
-# 用与车端一致的 remap/参数拉起组件（本仓库 tmp_offline_test/dc_standalone.launch.py
-# 为其最小复刻），然后：
+# 用与车端一致的 remap/参数验证订阅端 QoS：
 ros2 topic info -v /sensing/imu/imu_data
 #   Endpoint type: SUBSCRIPTION
 #   Reliability: RELIABLE   History (Depth): KEEP_LAST (100)   Durability: VOLATILE
@@ -145,7 +137,7 @@ BEST_EFFORT 测试会直接失败（收不到任何消息）。
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `serial_port` | `/dev/ttysWK1` | 串口设备 |
-| `baudrate` | `115200` | 支持 9600~921600 常用档；**明天确认后 115200/230400 二选一** |
+| `baudrate` | `115200` | 串口波特率，实机定版 `115200`（88B@100Hz）；`230400` 等常用档保留备选 |
 | `frame_id` | `base_link` | 消息 header.frame_id |
 | `publish_twist` | `true` | 是否发布 TwistStamped |
 | `use_gps_time` | `true` | header.stamp 用帧内协议 GPS 时间（见「时间戳」）；关掉回退主机时间 |

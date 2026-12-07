@@ -25,4 +25,4 @@ __pycache__/
 # 录包数据(bags/)
 bags/
 # INS 诊断抓包结果(运行数据)
-tools/ins570d_diag/results/
+tools/diag/ins570d_diag/results/

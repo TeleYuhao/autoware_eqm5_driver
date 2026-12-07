@@ -3,9 +3,9 @@
 # EQM5 全传感器录包脚本
 #
 # 用法:
-#   ./rosbag_record.sh                    # 录到 bags/eqm5_<时间戳>, Ctrl+C 停止
-#   ./rosbag_record.sh /media/ssd/demo    # 指定输出目录
-#   ./rosbag_record.sh auto 600           # 自动命名, 录 600 秒自动停止
+#   ./tools/ops/rosbag_record.sh                    # 录到 bags/eqm5_<时间戳>, Ctrl+C 停止
+#   ./tools/ops/rosbag_record.sh /media/ssd/demo    # 指定输出目录
+#   ./tools/ops/rosbag_record.sh auto 600           # 自动命名, 录 600 秒自动停止
 #
 # 录制内容(26 个话题):
 #   4× 激光雷达 pointcloud_raw_ex(Autoware 预处理输入)
@@ -26,7 +26,7 @@
 # =============================================================================
 set -u
 
-WS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BAG_DIR="${1:-auto}"
 DURATION="${2:-0}"   # 秒; 0 = 录到 Ctrl+C
 

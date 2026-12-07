@@ -100,9 +100,9 @@ exit 0
 EOF
 }
 
-setup_sandbox() { # $1=沙箱根 $2=要拷的启动脚本名
+setup_sandbox() { # $1=沙箱根 $2=相对路径的启动脚本(如 tools/ops/start_all_sensors_terminals.sh)
     local d="$1"
-    mkdir -p "$d/install" "$d/camera_drive" "$d/sensor_logs" "$d/src"
+    mkdir -p "$d/install" "$d/camera_drive" "$d/sensor_logs" "$d/src" "$d/$(dirname "$2")"
     cp "$ROOT/$2" "$d/$2"
     ln -sfn "$ROOT/src/eqm5_ins570d" "$d/src/eqm5_ins570d"   # 授时门用真货
     echo '# 沙箱桩: 什么都不做' >"$d/install/setup.bash"
@@ -168,12 +168,12 @@ first_launch_is_ins() { # $1=stub日志
 }
 
 # ------------------------------------------------------------ 用例
-echo "== 用例组 A: start_all_sensors_terminals.sh (日常使用; SSH 编排见 ADR-0001 launch) =="
-T="$SB/t"; setup_sandbox "$T" start_all_sensors_terminals.sh
+echo "== 用例组 A: tools/ops/start_all_sensors_terminals.sh (日常使用; SSH 编排见 ADR-0001 launch) =="
+T="$SB/t"; setup_sandbox "$T" tools/ops/start_all_sensors_terminals.sh
 
 # A1 收敛放行: INS 桩输出收敛统计 → 门 converged → 其余标签才开
 : >"$STUBLOG"
-INS_STUB_MODE=converged run_in "$T" start_all_sensors_terminals.sh
+INS_STUB_MODE=converged run_in "$T" tools/ops/start_all_sensors_terminals.sh
 assert_order "$T/out.log" '打开窗口: EQM5-1组合导航INS' 'reason=converged' '打开标签页: EQM5-2相机'
 wait_all_started "$STUBLOG" || true
 assert_all_started "$STUBLOG"; first_launch_is_ins "$STUBLOG"
@@ -186,7 +186,7 @@ kill_stubs
 # A2 跳过开关: TIMESYNC_GATE=skip → 不等待, 直接放行
 : >"$STUBLOG"
 t0=$SECONDS
-TIMESYNC_GATE=skip run_in "$T" start_all_sensors_terminals.sh
+TIMESYNC_GATE=skip run_in "$T" tools/ops/start_all_sensors_terminals.sh
 elapsed=$((SECONDS - t0))
 assert_order "$T/out.log" '打开窗口: EQM5-1组合导航INS' 'reason=skip' '打开标签页: EQM5-2相机'
 wait_all_started "$STUBLOG" || true
@@ -196,7 +196,7 @@ kill_stubs
 
 # A3 超时告警放行: INS 桩不输出 → 超时(2s)告警但不阻塞, 其余照常启动
 : >"$STUBLOG"
-INS_STUB_MODE=quiet TIMESYNC_GATE_TIMEOUT_S=2 run_in "$T" start_all_sensors_terminals.sh
+INS_STUB_MODE=quiet TIMESYNC_GATE_TIMEOUT_S=2 run_in "$T" tools/ops/start_all_sensors_terminals.sh
 assert_order "$T/out.log" '打开窗口: EQM5-1组合导航INS' 'reason=timeout' '打开标签页: EQM5-2相机'
 grep -q '告警放行' "$T/out.log" && ok "A3: 超时告警文案存在" || bad "A3: 缺超时告警"
 wait_all_started "$STUBLOG" || true
@@ -205,7 +205,7 @@ kill_stubs
 
 # A4 单独启动 ins: 行为不变(无门、不下发 sync_host_clock)
 : >"$STUBLOG"
-INS_STUB_MODE=quiet run_in "$T" start_all_sensors_terminals.sh ins
+INS_STUB_MODE=quiet run_in "$T" tools/ops/start_all_sensors_terminals.sh ins
 if grep -q '授时门' "$T/out.log"; then bad "A4: 单独启动不应走授时门"; else ok "A4: 单独启动 ins 不走授时门"; fi
 if grep -q 'sync_host_clock' "$STUBLOG"; then bad "A4: 单独启动不应下发 sync_host_clock"; else ok "A4: 单独启动 ins 不下发 sync_host_clock"; fi
 kill_stubs

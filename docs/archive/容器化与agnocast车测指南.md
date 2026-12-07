@@ -32,7 +32,7 @@
 ## 3. 第一步：相机进容器
 
 1. 按容器现有方式拉起 Autoware 栈容器（privileged），增量透传见
-   `container/device-passthrough.md`（--privileged 已具备则零增量）
+   `docs/archive/device-passthrough.md`（--privileged 已具备则零增量）
 2. 仓代码挂载/拷入容器后 `colcon build --symlink-install`（容器内整仓编译为既有惯例）
 3. **SHM 域一致性**：容器内 `check_env.sh` 会查 `CYCLONEDDS_URI`——必须与
    Autoware 栈同源（AGENTS 已知坑：env hook 重写 URI，清空须在所有 source 之后）

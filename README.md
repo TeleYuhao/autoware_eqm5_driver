@@ -18,7 +18,7 @@ Autoware 感知/定位链路。
 
 ```
 official_driver/
-├── camera_drive/           # 相机 TZTEK SDK 原料/工具/历史 demo（ROS2 发布已迁出；
+├── camera_drive/           # 相机 TZTEK 厂家 SDK 示例与脚本（ROS 2 发布已迁出；
 │   └── tztek_camera.sh     #   ros2 分支为薄壳转发 launch，其余 demo/rtsp/diag 功能不变）
 ├── src/
 │   ├── eqm5_camera/        # 7 路 GMSL 相机 ROS 2 驱动（单节点 compressed/raw + camera_info，仅 aarch64 编）
@@ -35,9 +35,10 @@ official_driver/
 │   ├── nebula_core/        # nebula 框架核心（雷达驱动依赖）
 │   └── autoware_cmake/     # 构建基础设施
 ├── tools/
-│   └── ins570d_diag/       # INS570D 频率诊断（双波特率抓包 + 5 类根因自动判定）
-├── start_all_sensors_terminals.sh # 【遗留待退役】分终端调试脚本（未随 ADR-0001 迁移，建议改用上方 launch）
-├── docs/                   # ADR（启动退役/容器化+agnocast）、授时方案
+│   ├── ops/                # 运维脚本（录包 rosbag_record.sh / 全停 stop_all_ros.sh / 分终端调试 start_all_sensors_terminals.sh / cyclonedds_eno1.xml）
+│   ├── diag/               # 诊断与分析（eqm5_smoke_test.sh / analyze_trip.py / ins570d_diag/）
+│   └── calib/              # 标定工具（calib_camera_latency.py 与合成单测）
+├── docs/                   # ADR（启动退役/容器化+agnocast）、授时方案、agents 约定
 └── install/ build/ log/    # colcon 产物（不应上传仓库）
 ```
 
@@ -98,9 +99,9 @@ bash src/eqm5_camera/selftest.sh         # 相机六段守卫（纯逻辑/字节
 **标准入口（ADR-0001：bash 编排已退役，统一 ros2 launch）**：
 
 ```bash
-ros2 launch eqm5_sensors_bringup eqm5_all.launch.py
-# 编排 = INS 先启(输出 tee /tmp/eqm5_ins.log) → 授时门放行 → camera/lidar 并发拉起
-# （radar/can 2026-11-11 起默认不启，见下方开关说明）
+ros2 launch eqm5_sensors_bringup eqm5_all.launch.py         # 缺省: 相机 jpeg + 4×雷达 + INS (radar/can 默认关)
+ros2 launch eqm5_sensors_bringup eqm5_all_rgb8.launch.py    # 相机 raw(rgb8) + 全传感器 (radar/can 默认开; 栈在跑时加 can:=false)
+# 编排 = INS 先启(输出 tee /tmp/eqm5_ins.log) → 授时门放行 → 其余组件并发拉起
 ```
 
 常用 launch 参数（均可不设）：
@@ -135,10 +136,10 @@ ros2 launch eqm5_sensors_bringup eqm5_all.launch.py gate_timeout_s:=120   # 授�
 与 Autoware 栈互斥——栈内已带 LiDAR 驱动勿双开）：
 
 ```bash
-ros2 launch eqm5_sensors_bringup sensors_all.launch.xml sync_host_clock:=true
+ros2 launch eqm5_sensors_bringup sensors_all.launch.xml
 ```
 
-**【遗留】** `start_all_sensors_terminals.sh`（分终端桌面调试）未随 ADR-0001 迁移：
+**【遗留】** `tools/ops/start_all_sensors_terminals.sh`（分终端桌面调试）未随 ADR-0001 迁移：
 相机分支经薄壳仍可用，但编排/停止口径已过时，建议改用上方 launch（待退役）。
 
 ⚠️ **安全提示**：`can_board_driver` 会以 10ms 周期向底盘 VCU 发送控制帧
@@ -187,7 +188,7 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true    # 等 INS 授时门�
 
 旧命令 `./tztek_camera.sh ros2 223 10 [raw]` 仍可用（薄壳转发上方 launch，
 参数原样映射）；脚本其余功能（demo/jpg/rtsp/show/init/parm/diag）不变。
-采集为硬件触发 10 Hz（`trig_fps`），发布限流 `fps_cap` 缺省 10——只丢发布帧不改采集。
+采集为硬件触发 30 Hz（`trig_fps`），发布限流 `fps_cap` 缺省 10——只丢发布帧不改采集。
 
 > **RT 护航（2026-11-11 实车根治，cb8cba2）**：TZTEK `libgeccam` 内部 20+ 线程
 > 写死 `SCHED_RR 90` 独占实时调度，曾把普通进程（rear 雷达/concat）饿成突发式
@@ -202,9 +203,8 @@ ros2 topic list | grep -E "compressed|image_raw|camera_info"   # 确认话题出
 ros2 topic hz /sensing/camera/camera_01/image/compressed       # 期望 ≈10 Hz（fps_cap）
 ```
 
-> 参数/话题/QoS/时间戳补偿/agnocast 车测入口详见 `src/eqm5_camera/README.md` 与
-> `src/eqm5_camera/docs/容器化与agnocast车测指南.md`；历史定制（修改①~⑤）见
-> `camera_drive/camera_drive_ros2_修改说明.md`。
+> 参数/话题/QoS/时间戳补偿/raw 对接要点详见 `src/eqm5_camera/README.md`；
+> 容器与 agnocast 车测历史指南已归档至 `docs/archive/容器化与agnocast车测指南.md`。
 
 ### 3. 组合导航 INS570D（IMU + GNSS）
 
@@ -233,9 +233,8 @@ ros2 topic echo /sensing/gnss/fix --once   # 检查经纬度/定位状态
 > 150Hz@88B 需 132 kbit/s，115200 波特率物理上不可达——如需 150Hz 须改设备
 > 输出配置并换 230400。历史抓包出现过 ~60Hz（设备侧输出频率变化，非驱动问题）。
 > 两档波特率均为 launch 参数；如需复检，一键诊断：
-> `bash tools/ins570d_diag/run_diag.sh`（双波特率各抓 5 分钟），随后
-> `python3 tools/ins570d_diag/summarize.py <结果目录>` 自动判根因，
-> 结果回填 `tools/ins570d_diag/REPORT.md`。
+> `bash tools/diag/ins570d_diag/run_diag.sh`（双波特率各抓 5 分钟），随后
+> `python3 tools/diag/ins570d_diag/summarize.py <结果目录>` 自动判根因并打印汇总。
 
 ### 4. 线控底盘 CAN（can_board_driver）
 
@@ -315,7 +314,7 @@ ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测
 | `/sensing/gnss/fix` | INS570D | 100.1 Hz |
 | `/sensing/gnss/heading_deg` | INS570D | ~100 Hz |
 | `/sensing/imu/twist` | INS570D | ~100 Hz |
-| `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7（eqm5_camera，format:=jpeg） | ≈10 Hz（fps_cap；采集 10 Hz 硬件触发） |
+| `/sensing/camera/camera_0N/image/compressed` | GMSL 相机 ×7（eqm5_camera，format:=jpeg） | ≈10 Hz（fps_cap；采集 30 Hz 硬件触发） |
 | `/sensing/camera/camera_0N/image_raw` | GMSL 相机 ×7（format:=raw，rgb8 直喂） | ≈10 Hz（6.2MB/帧，需 CycloneDDS SHM） |
 | `/sensing/camera/camera_0N/camera_info` | GMSL 相机 ×7 | 随图像同戳发布 |
 
@@ -328,98 +327,29 @@ ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测
 | `/sensing/radar/{front,rear}/objects` | ARS408 毫米波（radar_msgs/RadarTracks，官方驱动） | ~13.5 Hz ×2（官方驱动上车后复测） |
 | `/controllon` `/controllat`（订阅） | 上位机 | — |
 
-**时间戳/时基**：IMU/GNSS 为 GPS 时基（INS570D 协议时间），其余传感器跟随
-Jetson 主机钟（由 INS GPS 步进授时）。全车时基继承关系、参数一览、回滚方式
-见 `docs/ins570d-授时与时基统一方案.md` §6；录包后一键 δ 报告：
-`python3 src/eqm5_ins570d/tools/timesync_report.py <录包目录>`。
+**时间戳/时基**：主机钟由域控硬授时（`gpsd` + `/dev/pps1` → `chrony`）锁定到 UTC（INS 生产默认取消步进）；INS 取协议 GPS 时间，Vanjee `left/right/rear` 取域控 `eno1` PTP 同步后的设备采集时戳（`front` 暂取主机收包戳），相机取锚定 `CLOCK_REALTIME` 的 V4L2 捕获戳。全车时基总览、参数与排障见 `docs/ins570d-授时与时基统一方案.md` §6 及 `docs/授时v2-部署与验证说明.md`；录包后一键 δ 报告：`python3 src/eqm5_ins570d/tools/timesync_report.py <录包目录>`。
 
 ## Autoware 整机栈（0.53 全 GPU 形态，docker `autoware-eqm5`）
 
-2026-11 完成 0.51→0.53.2 迁移 + GPU 算力充分化（票据
-`.scratch/perf-headroom/issues/17-gpu-compute-full-utilization.md`）。
-当前生产形态一句话：**传感链 CUDA 5 节点 + 感知 CUDA（公共降采样/地面分割）
-+ TRT centerpoint，共享多线程容器 + 调优 CycloneDDS**——回放全栈
-concat 7.1~8.0 Hz，全机 CPU 23.8%（12 核大量富余），GPU GR3D 均值 ~10%。
+当前生产形态：**传感链 CUDA 5 节点 + 感知 CUDA（降采样/地面分割）+ TRT centerpoint，共享多线程容器 + 调优 CycloneDDS**（`/home/autoware/cyclonedds.xml`：FragmentSize 32kB + WhcHigh 8MB；台架与回放务必导出该 `CYCLONEDDS_URI`，否则多 MB 点云投递会塌陷；`agnocast` 仅保留作文档化选项）。详细票据与台架方法见 `.scratch/perf-headroom/issues/17-gpu-compute-full-utilization.md`。
 
-### 树布局与覆盖顺序（改动前必读）
+### 树布局与覆盖顺序
 
-容器 `autoware-eqm5` 内三棵源码树，`ros2 pkg prefix` 解析顺序为**后者覆盖前者**：
+容器 `autoware-eqm5` 内三棵树解析顺序为**后者覆盖前者**：`/home/autoware`（universe 0.53.2 + launcher）< `/home/eqm5/description`（`eqm5_vehicle_launch` / `eqm5_sensor_kit_launch` / **fork 版 `autoware_launch` 运行时权威**，改动须与 launcher 树同步）< `/home/eqm5/driver`（本仓）。
 
-| 容器内路径 | 内容 | 宿主路径 |
-|---|---|---|
-| `/home/autoware` | universe 0.53.2 + launcher（overlay 安装于 `install/`） | `/home/nvidia/autoware` |
-| `/home/eqm5/description` | **fork**：`eqm5_vehicle_launch`（整机入口）、`eqm5_sensor_kit_launch`（传感 launch）、**fork 版 `autoware_launch`（覆盖 launcher 树同名包，运行时权威）** | `/home/nvidia/autoware_eqm5/eqm5_description` |
-| `/home/eqm5/driver` | 本仓库安装 | `/home/nvidia/eqm5_driver/official_driver` |
+### 生产形态与常用旋钮（入口 `autoware_eqm5.launch.xml`）
 
-⚠️ `pointcloud_container.launch.py` 等 autoware_launch 文件在 fork 与 launcher
-**两棵树各有一份，fork 版是运行时权威**——补丁必须两树同步（均 symlink-install，
-改源码即生效，无需重编）。
-
-### 生产形态组成
-
-- 传感：`use_cuda_pipeline:=true`（默认）→ 4× `cuda_pointcloud_preprocessor`
-  + `cuda_concatenate_and_time_sync`，替代原 CPU 13 节点链；点云全程驻留 GPU
-  （cuda_blackboard 同进程指针直传）；空云率已归因录包丢帧（见已知问题节）
-- 感知：公共降采样 CUDA + 地面分割 CUDA（`use_cuda_ground_segmentation:=true`）
-  + centerpoint TRT（模型 v4.1，`data_path:=.../ml_models`）
-- 相机接线：camera_01/02/04 三相机 + `camera_info_fixed`（rect 流 ~10 Hz；
-  融合链 `use_camera_lidar_fusion` 当前 false，见下方已知问题）
-
-### 传输决策（票 17 v27 归因终局）
-
-**生产 = 调优 DDS**（`/home/autoware/cyclonedds.xml`：FragmentSize 32kB +
-WhcHigh 8MB）。⚠️ 默认 DDS 配置会把 4.8MB×10Hz×4 路的多 MB 投递塌陷到
-~2.6 Hz——任何台架/诊断务必 `export CYCLONEDDS_URI=file:///home/autoware/cyclonedds.xml`。
-
-agnocast 零拷贝为文档化选项（`use_agnocast` 入口一行切换，资产保留），
-不切生产的实测依据：关键链路 preproc→concat→groundseg→centerpoint 在两种
-形态下都已走 cuda_blackboard 同进程零拷贝，agnocast 仅覆盖 bag/驱动→前处理
-的输入跳，输入桥的 shm 拷贝反使全栈 -10%（执行器因素已排除：CIE vs mt
-同日对照 8.00 vs 8.00 Hz 持平）。
-
-### launch 旋钮速查（入口 `autoware_eqm5.launch.xml`）
-
-| 参数 | 默认 | 说明 |
-|---|---|---|
-| `use_cuda_pipeline` | true | 传感链 CUDA 5 节点 |
-| `use_cuda_ground_segmentation` | true | 地面分割 CUDA |
-| `use_camera_lidar_fusion` | false | 段错误已修复（2026-11-08 OpenCV 治理，票 18）；输出链路台架确认后回 true |
-| `use_agnocast` | 0（入口写死 value） | 零拷贝中间件，选项 |
-| `use_multithread` | true | 容器执行器（false=单线程，实验用） |
-| `container_package_override` / `container_executable_override` | 空 | 覆盖容器实现（A/B 对照用） |
-| `container_prefix` | 空 | 容器 gdb 前缀（崩溃定位用） |
-
-### 台架脚本（宿主 `/home/nvidia/`，容器内执行）
-
-- `bench_fullstack_053.sh` — 全栈 240s bag + 话题探针 + GR3D 统计（生产形态验证标准件）
-- `l1_sensing_replay.sh` — L1 传感单链计费台架
-- `bench_ab_v27.sh` — 同日同条件 A/B 双跑（执行器/传输对照）
-- 空云探针 `/tmp/empty_probe.py`（容器内）— concat 空帧归因（输入侧宽度+戳差）
-
-### 已知问题（2026-11-08 台架态）
-
-- `roi_cluster_fusion_node` 段错误**已修复**（根因 /lib OpenCV 4.8 污染，
-  32 包治理重编，票 18）；输出链路端到端已确认（融合输出 6.7~7.1Hz/
-  750~860KB/s 三连复现），默认翻转待出车窗口
-- bench 内 4× `vanjee_ros_wrapper_node` 启动即崩（无雷达硬件 UDP，回放不受影响，良性）
-- concat 前后雷达缺失已修复：根因 **ring_outlier_filter 只认 ring 内
-  方位角升序**，而 Vanjee 760（前/后）为降序输出——整云被判野点剔零
-  （票 19，补丁 upstream-0003）；CPU/CUDA 两版均已修复，生产 CUDA 链
-  已恢复四雷达（拼接 33~36 万点/帧）
-- concat 匹配参数已定版 **noise_window 0.15 / timeout_sec 0.25**（2026-11-11
-  A/B 实证：0.45=10.10Hz 但帧龄 p50 312/p90 490ms 取旧数据；0.25=9.27Hz
-  时延封顶更优——迟到 250~450ms 的帧对控制无用；参数在 description 侧
-  sensor_kit 的两个 `*concatenate_and_time_sync_node.param.yaml`）。
-  帧率缺口归因：concat 7.2Hz 瓶颈 = 760A 驱动层丢帧 14~16%（四源在桶率
-  front 86%/rear 84%），concat 本身 99% 效率无罪
-- 聚类/objects 话题在无定位（无 map TF）台架下被 lanelet 过滤器拦截，属台架伪影
+- **点云预处理与拼接**：`use_cuda_pipeline:=true` + `use_cuda_ground_segmentation:=true`；`ring_outlier_filter` CPU/CUDA 两版均已兼容 760 降序与 750 升序方位角；`concat` 定版参数 `noise_window=0.15 / timeout_sec=0.25`（rear 760A 帧周期 99.950ms 相对 750E 100.000ms ±50ms 扫动，不再收紧）。
+- **相机与融合**：camera_01/02/04 + `camera_info_fixed`；`roi_cluster_fusion` 段错误已随 OpenCV 4.8 隔离修复，`use_camera_lidar_fusion` 暂默认 `false` 待实车窗口切回。
+- **其余旋钮**：`use_agnocast`（默认 0）、`use_multithread`（默认 true）、`container_package_override` / `container_executable_override` / `container_prefix`（实验/gdb 调试用）。
+- **台架标准脚本（宿主 `~/bench/`，容器内执行）**：`bench_fullstack_053.sh`（全栈 240s 验证）、`l1_sensing_replay.sh`（单链计费）、`bench_ab_v27.sh`（A/B 双跑）、`meter_budget.sh`（检测链标准计量态）。
 
 ## 录包
 
 ```bash
-./rosbag_record.sh                    # 全部 28 个话题 → bags/eqm5_<时间戳>, Ctrl+C 停止
-./rosbag_record.sh /media/ssd/demo    # 指定输出目录
-./rosbag_record.sh auto 600           # 录 600 秒自动停止
+./tools/ops/rosbag_record.sh                    # 全部 28 个话题 → bags/eqm5_<时间戳>, Ctrl+C 停止
+./tools/ops/rosbag_record.sh /media/ssd/demo    # 指定输出目录
+./tools/ops/rosbag_record.sh auto 600           # 录 600 秒自动停止
 ```
 
 - 覆盖：4× 激光雷达 `pointcloud_raw_ex`、IMU/GNSS 全部话题、底盘 `/actuator`、

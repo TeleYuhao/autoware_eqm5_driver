@@ -4,14 +4,14 @@
 # 本脚本只做编排：落盘日志/bin、NMEA 计数、dmesg overrun 快照。
 #
 # 用法：
-#   bash tools/ins570d_diag/run_diag.sh                      # 默认 /dev/ttysWK1，各抓 300s
-#   PORT=/dev/ttysWK1 SECONDS=300 bash tools/ins570d_diag/run_diag.sh
+#   bash tools/diag/ins570d_diag/run_diag.sh                      # 默认 /dev/ttysWK1，各抓 300s
+#   PORT=/dev/ttysWK1 SECONDS=300 bash tools/diag/ins570d_diag/run_diag.sh
 # 跑完后：
-#   python3 tools/ins570d_diag/summarize.py <results/本次目录>
+#   python3 tools/diag/ins570d_diag/summarize.py <results/本次目录>
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$DIR/../../.." && pwd)"
 CAP="$REPO_ROOT/src/eqm5_ins570d/tools/capture_verify.py"
 [ -f "$CAP" ] || { echo "未找到 $CAP"; exit 1; }
 

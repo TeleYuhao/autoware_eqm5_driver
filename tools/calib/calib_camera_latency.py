@@ -11,7 +11,7 @@
     峰值滞后即延迟常数 L：**L>0 = 时间戳晚于真实曝光**（stamp=曝光后打的），
     L<0 = 时间戳早于真实曝光。把 stamp 对齐曝光时刻应设:
         CAMERA_STAMP_OFFSET_NS = -L_ms × 1e6   （camera_publish.cpp 读取）
-    相机标定与补偿的完整说明见 camera_drive/camera_drive_ros2_修改说明.md。
+    参数配置（`stamp_offset_ns` / `CAMERA_STAMP_OFFSET_NS`）见 src/eqm5_camera/README.md。
 
 质量与防护:
     - ρ(峰值归一化相关) < 0.15 → 激励不足/方法失效, 结果标记不可信;

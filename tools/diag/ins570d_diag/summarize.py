@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """INS570D 两档抓包结果汇总 + 根因判定（解析 run_diag.sh 落盘的 capture.log）。
 
-用法：python3 summarize.py <run_diag 结果目录>   # tools/ins570d_diag/results/<时间戳>
+用法：python3 summarize.py <run_diag 结果目录>   # tools/diag/ins570d_diag/results/<时间戳>
 
 判定逻辑（优先级从上到下，全部落在 改设备配置 / 改启动参数 / 换串口 三选一）：
   ③ 波特率不匹配：一档/两档完全无帧
@@ -9,7 +9,7 @@
   ④ 串口桥接丢字节：正确波特率下 XOR 通过率 <98% 或双失败多，且 dmesg 有 overrun
   ① 设备输出频率=100Hz：正确波特率下帧率稳定在 95~105、XOR ~100%
   ② 88B@115200 线路饱和：115200 帧率 110~132 且 88B 占主导，230400 达 ~150
-最后打印最终配置建议 + 可直接粘进 REPORT.md 的 markdown 块。
+最后打印最终配置建议与汇总 markdown 块。
 """
 
 import re
@@ -147,7 +147,7 @@ def main():
     print(f"根因结论：{verdict}")
     print(f"最终动作：{action}")
     print()
-    print("----- 以下 markdown 可直接粘贴到 REPORT.md 对应小节 -----")
+    print("----- 以下 markdown 汇总可直接留档 -----")
     print("```markdown")
     print("| 指标 | 115200 | 230400 |")
     print("|---|---|---|")
@@ -165,7 +165,7 @@ def main():
     print(f"\n**根因**：{verdict}")
     print(f"\n**最终配置**：{action}")
     print("```")
-    print("复测（最终配置下执行，填入 REPORT.md）：")
+    print("复测（最终配置下执行）：")
     print("  ros2 topic hz /sensing/imu/imu_data     # 记录均值与 min/max 抖动")
     return 0
 
