@@ -259,6 +259,28 @@ check('m_pRgb' not in raw_h and 'm_pRgb' not in raw_cpp,
       'CMgrCameraRaw 不得再持有中间图像缓冲 m_pRgb')
 check('PublishDirect' in raw_cpp,
       'CMgrCameraRaw::PubRoutine 应通过 PublishDirect 直写发布器目标缓冲')
+check('UsesHardwareVic' in raw_h and 'RawConvertMode' in raw_h,
+      'CMgrCameraRaw 应暴露 UsesHardwareVic() 与 RawConvertMode 状态')
+for sym in ('NvBufSurfTransformCompute_VIC', 'NVBUF_COLOR_FORMAT_RGB',
+            'NVBUF_COLOR_FORMAT_BGRA', 'NvBufSurf::NvTransform',
+            'NvBufSurfaceMap', 'NvBufSurfaceSyncForCpu', 'NvBufSurfaceUnMap',
+            'NvBufSurf::NvDestroy', 'ARGBToRAW', 'dispatch_raw_slot'):
+    check(sym in raw_cpp, f'mgr_camear_raw.cpp 应接入 VIC 硬件转换关键原语 {sym}')
+check(raw_cpp.find('m_thread.join') >= 0 and 'destroyVicPool' in raw_cpp,
+      'CMgrCameraRaw::Release 应调用 m_thread.join() 与 destroyVicPool()')
+rel_start = raw_cpp.find('CMgrCameraRaw::Release()')
+rel_end = raw_cpp.find('CMgrCameraRaw::Save(')
+rel_body = raw_cpp[rel_start:rel_end] if (rel_start != -1 and rel_end > rel_start) else ''
+check('m_thread.join' in rel_body and 'destroyVicPool' in rel_body and
+      rel_body.find('m_thread.join') < rel_body.find('destroyVicPool'),
+      'CMgrCameraRaw::Release 必须在停线程 join 后才调用 destroyVicPool() 销毁池表面')
+
+with open(os.path.join(dir_cam, 'src', 'mgr_camear.cpp'), encoding='utf-8') as f:
+    mgr_cpp = f.read()
+check('UsesHardwareVic' in mgr_cpp and 'SetSkipCpuMap(true)' in mgr_cpp,
+      'CCameraMgr::initHandle 应在 raw 链 VIC 启用后设置 SetSkipCpuMap(true)')
+check(mgr_cpp.find('m_pCameraraw->Init()') < mgr_cpp.find('m_pCameraBase->Init()'),
+      'raw 链须在 m_pCameraBase->Init() 前完成 VIC 探测并决定 SetSkipCpuMap')
 
 with open(os.path.join(dir_cam, 'src', 'camera_publish.cpp'), encoding='utf-8') as f:
     pub_cpp = f.read()

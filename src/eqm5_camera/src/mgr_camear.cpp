@@ -73,11 +73,15 @@ bool CCameraMgr::creatHandle()
 /* 初始化各类句柄 */
 bool CCameraMgr::initHandle()
 {
+  if (m_pCameraraw) {
+    // raw 链须在 V4L2 Init 前探测 VIC：启用硬件转换时跳过采集缓冲 CPU 映射与同步
+    m_pCameraraw->Init();
+    if (m_pCameraraw->UsesHardwareVic()) {
+      m_pCameraBase->SetSkipCpuMap(true);
+    }
+  }
   m_pCameraBase->Init();
   setCamPublish();
-  if (m_pCameraraw) {
-    m_pCameraraw->Init();  // raw 发布链（建发布者+启动发布线程）
-  }
   if (m_pCamerajpeg) {
     m_pCamerajpeg->Init();  // 初始化 JPEG 编码器
   }

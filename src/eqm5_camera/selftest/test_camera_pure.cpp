@@ -13,6 +13,7 @@
 
 #include "eqm5_camera/camera_intrinsics.h"
 #include "eqm5_camera/camera_naming.h"
+#include "eqm5_camera/raw_vic_pipeline.hpp"
 #include "eqm5_camera/stamp_offset.h"
 #include "frame_gate.hpp"
 #include "frame_pool.hpp"
@@ -342,6 +343,142 @@ static void test_image_pub_contract()
   CHECK(pub.publish_count == 2);
 }
 
+static void test_raw_vic_pipeline()
+{
+  using eqm5_camera::RawConvertMode;
+  using eqm5_camera::RawDispatchStatus;
+  using eqm5_camera::copy_rgb24_with_pitch;
+  using eqm5_camera::dispatch_raw_slot;
+  using eqm5_camera::select_raw_convert_mode;
+  using eqm5_camera::uses_hardware_vic;
+
+  // 1. VIC 模式选择与自动降级状态机：
+  //    优先 RGB；RGB 失败后降级 BGRA；均失败回退 CpuFallback
+  {
+    int rgb_calls = 0;
+    int bgra_calls = 0;
+    const auto mode = select_raw_convert_mode(
+      [&]() { ++rgb_calls; return true; },
+      [&]() { ++bgra_calls; return true; });
+    CHECK(mode == RawConvertMode::VicRgb);
+    CHECK(uses_hardware_vic(mode));
+    CHECK(rgb_calls == 1 && bgra_calls == 0);  // RGB 成功时不探测 BGRA
+  }
+  {
+    int rgb_calls = 0;
+    int bgra_calls = 0;
+    const auto mode = select_raw_convert_mode(
+      [&]() { ++rgb_calls; return false; },
+      [&]() { ++bgra_calls; return true; });
+    CHECK(mode == RawConvertMode::VicBgra);
+    CHECK(uses_hardware_vic(mode));
+    CHECK(rgb_calls == 1 && bgra_calls == 1);
+  }
+  {
+    int rgb_calls = 0;
+    int bgra_calls = 0;
+    const auto mode = select_raw_convert_mode(
+      [&]() { ++rgb_calls; return false; },
+      [&]() { ++bgra_calls; return false; });
+    CHECK(mode == RawConvertMode::CpuFallback);
+    CHECK(!uses_hardware_vic(mode));
+    CHECK(rgb_calls == 1 && bgra_calls == 1);
+  }
+
+  // 2. RGB 模式下按行 pitch 拷贝（紧致 pitch 与带对齐填充 pitch）
+  {
+    const uint8_t packed[12] = {
+      1, 2, 3, 4, 5, 6,
+      7, 8, 9, 10, 11, 12};
+    uint8_t dst[12] = {};
+    CHECK(copy_rgb24_with_pitch(packed, 6, dst, 2, 2));
+    CHECK(std::vector<uint8_t>(dst, dst + 12) ==
+          std::vector<uint8_t>(packed, packed + 12));
+
+    // src_pitch = 10（每行末尾 4 字节对齐填充）
+    const uint8_t padded[20] = {
+      11, 12, 13, 14, 15, 16, 0xEE, 0xEE, 0xEE, 0xEE,
+      21, 22, 23, 24, 25, 26, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t dst2[12] = {};
+    CHECK(copy_rgb24_with_pitch(padded, 10, dst2, 2, 2));
+    CHECK(std::vector<uint8_t>(dst2, dst2 + 12) ==
+          std::vector<uint8_t>({11, 12, 13, 14, 15, 16, 21, 22, 23, 24, 25, 26}));
+
+    // 非法输入拒绝
+    CHECK(!copy_rgb24_with_pitch(nullptr, 6, dst, 2, 2));
+    CHECK(!copy_rgb24_with_pitch(packed, 6, nullptr, 2, 2));
+    CHECK(!copy_rgb24_with_pitch(packed, 5, dst, 2, 2));  // pitch < width*3
+    CHECK(!copy_rgb24_with_pitch(packed, 6, dst, 0, 2));
+  }
+
+  // 3. FrameGate 放行 -> 有界池获取/满池丢帧/失败归还/成功入队行为
+  {
+    FrameGate gate(10);  // 10 fps = 100ms 周期
+    eqm5_camera::FramePool pool(2);
+    int fill_calls = 0;
+
+    // 首帧放行并占槽 0
+    struct timespec t0 {1, 0};
+    CHECK(dispatch_raw_slot(gate, pool, t0, [&](int idx) {
+      ++fill_calls;
+      CHECK(idx == 0);
+      return true;
+    }) == RawDispatchStatus::Submitted);
+    CHECK(fill_calls == 1);
+
+    // 10ms 后被 FrameGate 限流跳过，不占槽、不触发转换
+    struct timespec t1 {1, 10000000L};
+    CHECK(dispatch_raw_slot(gate, pool, t1, [&](int) {
+      ++fill_calls;
+      return true;
+    }) == RawDispatchStatus::GatedOut);
+    CHECK(fill_calls == 1);
+
+    // 100ms 后放行并占槽 1
+    struct timespec t2 {1, 100000000L};
+    CHECK(dispatch_raw_slot(gate, pool, t2, [&](int idx) {
+      ++fill_calls;
+      CHECK(idx == 1);
+      return true;
+    }) == RawDispatchStatus::Submitted);
+    CHECK(fill_calls == 2);
+
+    // 200ms 后 FrameGate 放行但两槽均在就绪队列未消费：池满直接丢本帧且不调转换
+    struct timespec t3 {1, 200000000L};
+    CHECK(dispatch_raw_slot(gate, pool, t3, [&](int) {
+      ++fill_calls;
+      return true;
+    }) == RawDispatchStatus::PoolFullDrop);
+    CHECK(fill_calls == 2);
+
+    // 消费一帧并归还槽 0
+    const int consumed = pool.take();
+    CHECK(consumed == 0);
+    pool.recycle(consumed);
+
+    // 300ms 后转换失败：槽 0 必须自动归还，不可泄漏
+    struct timespec t4 {1, 300000000L};
+    CHECK(dispatch_raw_slot(gate, pool, t4, [&](int idx) {
+      ++fill_calls;
+      CHECK(idx == 0);
+      return false;
+    }) == RawDispatchStatus::FillFailed);
+    CHECK(fill_calls == 3);
+
+    // 400ms 后槽 0 仍可被再次获取并成功入队
+    struct timespec t5 {1, 400000000L};
+    CHECK(dispatch_raw_slot(gate, pool, t5, [&](int idx) {
+      ++fill_calls;
+      CHECK(idx == 0);
+      return true;
+    }) == RawDispatchStatus::Submitted);
+    CHECK(fill_calls == 4);
+    CHECK(pool.take() == 1);
+    CHECK(pool.take() == 0);
+    pool.stop();
+  }
+}
+
 int main(int argc, char ** argv)
 {
   if (argc < 2) {
@@ -358,6 +495,7 @@ int main(int argc, char ** argv)
   test_stamp_offset();
   test_intrinsics();
   test_image_pub_contract();
+  test_raw_vic_pipeline();
 
   std::printf("eqm5_camera selftest: %d/%d 项通过\n", g_total - g_failed, g_total);
   return g_failed == 0 ? 0 : 1;
