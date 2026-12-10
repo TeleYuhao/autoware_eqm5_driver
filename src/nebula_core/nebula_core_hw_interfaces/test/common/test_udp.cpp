@@ -300,6 +300,116 @@ TEST(TestUdp, TestSetPollingInterval)
   ASSERT_NO_THROW(UdpSocket::Builder(g_localhost_ip, g_host_port).set_polling_interval(50).bind());
 }
 
+TEST(TestUdp, TestPollingIntervalTakesEffect)
+{
+  const std::vector<uint8_t> payload{1, 2, 3};
+
+  auto measure_idle_wakeups = [&](int32_t polling_ms) -> std::optional<uint64_t> {
+    std::promise<UdpSocket::RxMetadata> promise;
+    auto future = promise.get_future();
+    bool done = false;
+
+    auto sock =
+      UdpSocket::Builder(g_localhost_ip, g_host_port).set_polling_interval(polling_ms).bind();
+    sock.subscribe([&](const auto &, const auto & metadata) {
+      if (done) return;
+      done = true;
+      promise.set_value(metadata);
+    });
+
+    std::this_thread::sleep_for(160ms);
+    auto err_no_opt = udp_send(g_localhost_ip, g_host_port, payload);
+    if (err_no_opt.has_value()) {
+      sock.unsubscribe();
+      return std::nullopt;
+    }
+
+    auto status = future.wait_for(g_send_receive_timeout);
+    sock.unsubscribe();
+    if (status != std::future_status::ready) return std::nullopt;
+    return future.get().packet_perf_counters.n_woken_without_data;
+  };
+
+  auto wakeups_10ms = measure_idle_wakeups(10);
+  if (!wakeups_10ms.has_value()) GTEST_SKIP() << "Loopback UDP send/recv unavailable";
+  auto wakeups_50ms = measure_idle_wakeups(50);
+  ASSERT_TRUE(wakeups_50ms.has_value());
+
+  EXPECT_GE(*wakeups_10ms, 6u);
+  EXPECT_GE(*wakeups_50ms, 1u);
+  EXPECT_LE(*wakeups_50ms, 4u);
+  EXPECT_LT(*wakeups_50ms, *wakeups_10ms);
+}
+
+TEST(TestUdp, TestUnsubscribeBoundedOnIdleSocket)
+{
+  auto sock = UdpSocket::Builder(g_localhost_ip, g_host_port).set_polling_interval(50).bind();
+  sock.subscribe(empty_cb());
+  ASSERT_TRUE(sock.is_subscribed());
+
+  // 确保接收线程已进入 poll(..., 50) 空等待
+  std::this_thread::sleep_for(10ms);
+
+  const auto t0 = std::chrono::steady_clock::now();
+  sock.unsubscribe();
+  const auto elapsed = std::chrono::steady_clock::now() - t0;
+
+  EXPECT_FALSE(sock.is_subscribed());
+  EXPECT_LT(elapsed, 120ms);
+}
+
+TEST(TestUdp, TestDisablePerfCountersSkipsTiming)
+{
+  const std::vector<uint8_t> payload{1, 2, 3};
+
+  auto sock_disabled =
+    UdpSocket::Builder(g_localhost_ip, g_host_port).enable_perf_counters(false).bind();
+  auto err_no_opt = udp_send(g_localhost_ip, g_host_port, payload);
+  if (err_no_opt.has_value()) GTEST_SKIP() << strerror(err_no_opt.value());
+
+  auto res_disabled = receive_once(sock_disabled, g_send_receive_timeout);
+  ASSERT_TRUE(res_disabled.has_value());
+  EXPECT_EQ(res_disabled->second.packet_perf_counters.receive_duration_ns, 0u);
+
+  auto sock_enabled =
+    UdpSocket::Builder(g_localhost_ip, g_host_port).enable_perf_counters(true).bind();
+  err_no_opt = udp_send(g_localhost_ip, g_host_port, payload);
+  if (err_no_opt.has_value()) GTEST_SKIP() << strerror(err_no_opt.value());
+
+  auto res_enabled = receive_once(sock_enabled, g_send_receive_timeout);
+  ASSERT_TRUE(res_enabled.has_value());
+  EXPECT_GT(res_enabled->second.packet_perf_counters.receive_duration_ns, 0u);
+}
+
+TEST(TestUdp, TestParallelRequestUnsubscribe)
+{
+  std::vector<UdpSocket> sockets;
+  sockets.reserve(4);
+  for (uint16_t i = 0; i < 4; ++i) {
+    sockets.emplace_back(
+      UdpSocket::Builder(g_localhost_ip, static_cast<uint16_t>(g_host_port + i))
+        .set_polling_interval(50)
+        .bind());
+    sockets.back().subscribe(empty_cb());
+  }
+
+  std::this_thread::sleep_for(10ms);
+
+  const auto t0 = std::chrono::steady_clock::now();
+  for (auto & sock : sockets) {
+    sock.request_unsubscribe();
+  }
+  for (auto & sock : sockets) {
+    sock.unsubscribe();
+  }
+  const auto elapsed = std::chrono::steady_clock::now() - t0;
+
+  for (auto & sock : sockets) {
+    EXPECT_FALSE(sock.is_subscribed());
+  }
+  EXPECT_LT(elapsed, 120ms);
+}
+
 }  // namespace nebula::drivers::connections
 
 int main(int argc, char * argv[])

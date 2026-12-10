@@ -61,6 +61,12 @@ public:
   /// @brief Start packet reception (bind + subscribe).
   util::expected<std::monostate, Error> sensor_interface_start();
 
+  /// @brief 仅置位停止标志而不阻塞等待线程退出，供多路并行停机前先广播停止意图
+  void request_stop() noexcept;
+
+  /// @brief 并行停止多个硬件接口实例：先统一置位停止状态再统一等待线程退出
+  static void stop_all(const std::vector<VanjeeHwInterface *> & interfaces);
+
   /// @brief Stop packet reception and the optional DIFOP sender thread.
   util::expected<std::monostate, Error> sensor_interface_stop();
 

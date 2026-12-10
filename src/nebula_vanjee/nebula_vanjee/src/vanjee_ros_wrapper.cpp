@@ -21,8 +21,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -133,6 +135,16 @@ load_config_from_ros_parameters(
       "connection.udp_socket_receive_buffer_size_bytes",
       config.udp_socket_receive_buffer_size_bytes, param_read_only()));
 
+  const auto polling_interval_ms = node.declare_parameter<int64_t>(
+    "connection.polling_interval_ms", config.polling_interval_ms, param_read_only());
+  if (polling_interval_ms <= 0 || polling_interval_ms > std::numeric_limits<int32_t>::max()) {
+    return ConfigError{
+      ConfigError::Code::PARAMETER_VALIDATION_FAILED,
+      "Parameter 'connection.polling_interval_ms' must be in [1, INT32_MAX], got " +
+        std::to_string(polling_interval_ms)};
+  }
+  config.polling_interval_ms = static_cast<int32_t>(polling_interval_ms);
+
   // Defaults follow the vendor const params per model.
   const float default_min_range = model == drivers::SensorModel::VANJEE_750 ? 0.01F : 0.5F;
   const float default_max_range = model == drivers::SensorModel::VANJEE_750 ? 30.0F : 260.0F;
@@ -229,7 +241,9 @@ VanjeeRosWrapper::VanjeeRosWrapper(const rclcpp::NodeOptions & options)
   if (!config_or_error.has_value()) {
     throw std::runtime_error("Invalid Vanjee configuration: " + config_or_error.error().message);
   }
-  config_ = std::make_shared<drivers::VanjeeSensorConfiguration>(config_or_error.value());
+  auto loaded_config = config_or_error.value();
+  loaded_config.enable_debug_timing = publish_debug;
+  config_ = std::make_shared<drivers::VanjeeSensorConfiguration>(std::move(loaded_config));
 
   std::shared_ptr<drivers::VanjeeCalibrationConfiguration> calibration;
   if (model == drivers::SensorModel::VANJEE_750) {
@@ -285,7 +299,7 @@ VanjeeRosWrapper::VanjeeRosWrapper(const rclcpp::NodeOptions & options)
         "vanjee_packets", rclcpp::SensorDataQoS());
     }
 
-    const auto callback_result = online_mode.hw_interface.register_scan_callback(
+    const auto callback_result = online_mode.hw_interface->register_scan_callback(
       [this](
         std::vector<uint8_t> & raw_packet,
         const drivers::connections::UdpSocket::RxMetadata & metadata) {
@@ -296,13 +310,21 @@ VanjeeRosWrapper::VanjeeRosWrapper(const rclcpp::NodeOptions & options)
         "Failed to register Vanjee packet callback: " + callback_result.error().message);
     }
 
-    const auto stream_start_result = online_mode.hw_interface.sensor_interface_start();
+    const auto stream_start_result = online_mode.hw_interface->sensor_interface_start();
     if (!stream_start_result.has_value()) {
       throw std::runtime_error(
         "Failed to start Vanjee stream: " +
         std::string(drivers::VanjeeHwInterface::to_cstr(stream_start_result.error().code)) +
         ": " + stream_start_result.error().message);
     }
+    // 注册上下文停机回调：同容器多实例收到 shutdown 时并行置位停止标志，避免析构串行叠加 poll 超时
+    shutdown_callback_handle_ =
+      get_node_base_interface()->get_context()->add_on_shutdown_callback(
+        [weak_hw = std::weak_ptr<drivers::VanjeeHwInterface>(online_mode.hw_interface)]() {
+          if (auto hw = weak_hw.lock()) {
+            hw->request_stop();
+          }
+        });
     RCLCPP_INFO(
       get_logger(), "Vanjee online: %s @ %s:%d (sensor %s)", model_str.c_str(),
       config_->host_ip.c_str(), config_->data_port, config_->sensor_ip.c_str());
@@ -322,11 +344,16 @@ VanjeeRosWrapper::VanjeeRosWrapper(const rclcpp::NodeOptions & options)
 
 VanjeeRosWrapper::~VanjeeRosWrapper()
 {
+  if (shutdown_callback_handle_) {
+    get_node_base_interface()->get_context()->remove_on_shutdown_callback(
+      *shutdown_callback_handle_);
+    shutdown_callback_handle_.reset();
+  }
   auto * online_mode = std::get_if<OnlineMode>(&runtime_mode_);
   if (!online_mode) {
     return;
   }
-  online_mode->hw_interface.sensor_interface_stop();
+  online_mode->hw_interface->sensor_interface_stop();
 }
 
 void VanjeeRosWrapper::initialize_diagnostics()
@@ -413,6 +440,10 @@ void VanjeeRosWrapper::receive_cloud_packet_callback(
 {
   diagnostics_.packet_liveness->tick();
 
+  // 仅在内核 SO_TIMESTAMP 缺失时按需读取系统时钟，且同一包内复用该时间戳
+  const uint64_t receive_time_ns =
+    metadata.timestamp_ns.has_value() ? *metadata.timestamp_ns : current_system_time_ns();
+
   auto * online_mode = std::get_if<OnlineMode>(&runtime_mode_);
   if (
     online_mode && online_mode->packets_pub &&
@@ -421,10 +452,9 @@ void VanjeeRosWrapper::receive_cloud_packet_callback(
       online_mode->current_scan_packets_msg = std::make_unique<nebula_msgs::msg::NebulaPackets>();
     }
 
-    const auto packet_timestamp_ns = metadata.timestamp_ns.value_or(current_system_time_ns());
     nebula_msgs::msg::NebulaPacket packet_msg{};
-    packet_msg.stamp.sec = static_cast<int32_t>(packet_timestamp_ns / 1'000'000'000ULL);
-    packet_msg.stamp.nanosec = static_cast<uint32_t>(packet_timestamp_ns % 1'000'000'000ULL);
+    packet_msg.stamp.sec = static_cast<int32_t>(receive_time_ns / 1'000'000'000ULL);
+    packet_msg.stamp.nanosec = static_cast<uint32_t>(receive_time_ns % 1'000'000'000ULL);
     packet_msg.data = packet;
     if (online_mode->current_scan_packets_msg->packets.empty()) {
       online_mode->current_scan_packets_msg->header.stamp = packet_msg.stamp;
@@ -433,7 +463,6 @@ void VanjeeRosWrapper::receive_cloud_packet_callback(
     online_mode->current_scan_packets_msg->packets.emplace_back(std::move(packet_msg));
   }
 
-  const uint64_t receive_time_ns = metadata.timestamp_ns.value_or(current_system_time_ns());
   process_packet(packet, receive_time_ns, metadata.packet_perf_counters.receive_duration_ns);
 }
 
@@ -468,8 +497,10 @@ void VanjeeRosWrapper::process_packet(
   }
 
   const auto decode_result = driver_->parse_cloud_packet(packet, receive_time_ns);
-  publish_debug_durations(
-    receive_duration_ns, decode_result.decode_time_ns, decode_result.callback_time_ns);
+  if (config_->enable_debug_timing) {
+    publish_debug_durations(
+      receive_duration_ns, decode_result.decode_time_ns, decode_result.callback_time_ns);
+  }
 
   if (!decode_result.metadata_or_error.has_value()) {
     const auto error = decode_result.metadata_or_error.error();
@@ -510,26 +541,34 @@ void VanjeeRosWrapper::process_packet(
   }
 
   // 票 07 票外加固(用户已同意):时间尺度合理性门,只在 use_sensor_time=true
-  // 路径生效。取 select_timestamp() 返回的换算后帧时戳与主机 CLOCK_REALTIME
-  // (current_system_time_ns() 即 std::chrono::system_clock 取法,与收包戳同源)
-  // 之差 Δ;|Δ|>5s 判时间尺度异常,5s 节流 ERROR。这是合理性门而不是补偿:
-  // 5s 阈值远大于任何正常时延(百毫秒级),只用来拦 37 秒量级的时间尺度错配。
-  // 只报不纠正、不回退收包戳、不丢帧(fail-visible;方案文档 §6/§9)。
+  // 路径生效。复用包接收时刻(SO_TIMESTAMP 内核戳或按需读取的 system_clock)
+  // 避免逐包调用 system_clock;仅离线包 stamp=0 退化场景于闭合帧回退读钟一次。
   if (config_->use_sensor_time) {
-    const int64_t delta_ns =
-      static_cast<int64_t>(metadata.selected_scan_timestamp_ns) -
-      static_cast<int64_t>(current_system_time_ns());
-    if (std::llabs(delta_ns) > drivers::VANJEE_STAMP_SCALE_GATE_NS) {
-      RCLCPP_ERROR_THROTTLE(
-        get_logger(), *get_clock(), 5000,
-        "Vanjee time scale gate (frame_id=%s): converted sensor stamp deviates "
-        "%.3f s from host clock (|delta| > 5 s), timestamp_offset_sec=%.3f. "
-        "Common causes: sensor-side UTC offset vs driver offset mismatch "
-        "(760A: utc_offset=0 -> driver -37, utc_offset=37 -> driver 0; "
-        "750E: always -37), or sensor not locked/synchronized. Report-only: "
-        "stamp kept, no frame dropped.",
-        frame_id_.c_str(), static_cast<double>(delta_ns) * 1e-9,
-        config_->timestamp_offset_sec);
+    const uint64_t host_ref_ns =
+      receive_time_ns != 0 ? receive_time_ns
+                           : (metadata.did_scan_complete ? current_system_time_ns() : 0ULL);
+    if (host_ref_ns != 0) {
+      const int64_t delta_ns =
+        static_cast<int64_t>(metadata.selected_scan_timestamp_ns) -
+        static_cast<int64_t>(host_ref_ns);
+      if (std::llabs(delta_ns) > drivers::VANJEE_STAMP_SCALE_GATE_NS) {
+        const int64_t now_ns = get_clock()->now().nanoseconds();
+        if (
+          last_time_scale_gate_log_ns_ == 0 ||
+          (now_ns - last_time_scale_gate_log_ns_) >= 5'000'000'000LL) {
+          last_time_scale_gate_log_ns_ = now_ns;
+          RCLCPP_ERROR(
+            get_logger(),
+            "Vanjee time scale gate (frame_id=%s): converted sensor stamp deviates "
+            "%.3f s from host clock (|delta| > 5 s), timestamp_offset_sec=%.3f. "
+            "Common causes: sensor-side UTC offset vs driver offset mismatch "
+            "(760A: utc_offset=0 -> driver -37, utc_offset=37 -> driver 0; "
+            "750E: always -37), or sensor not locked/synchronized. Report-only: "
+            "stamp kept, no frame dropped.",
+            frame_id_.c_str(), static_cast<double>(delta_ns) * 1e-9,
+            config_->timestamp_offset_sec);
+        }
+      }
     }
   }
 

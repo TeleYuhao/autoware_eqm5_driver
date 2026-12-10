@@ -68,6 +68,8 @@ VanjeeHwInterface::sensor_interface_start()
     builder.join_multicast_group(config_->multicast_ip);
   }
   builder.set_mtu(k_mtu_size);
+  builder.set_polling_interval(config_->polling_interval_ms);
+  builder.enable_perf_counters(config_->enable_debug_timing);
   try {
     builder.set_socket_buffer_size(config_->udp_socket_receive_buffer_size_bytes);
   } catch (const connections::SocketError & e) {
@@ -105,14 +107,34 @@ VanjeeHwInterface::sensor_interface_start()
   return std::monostate{};
 }
 
+void VanjeeHwInterface::request_stop() noexcept
+{
+  difop_sender_running_ = false;
+  if (udp_socket_) {
+    udp_socket_->request_unsubscribe();
+  }
+}
+
+void VanjeeHwInterface::stop_all(const std::vector<VanjeeHwInterface *> & interfaces)
+{
+  for (auto * iface : interfaces) {
+    if (iface) {
+      iface->request_stop();
+    }
+  }
+  for (auto * iface : interfaces) {
+    if (iface) {
+      iface->sensor_interface_stop();
+    }
+  }
+}
+
 util::expected<std::monostate, VanjeeHwInterface::Error>
 VanjeeHwInterface::sensor_interface_stop()
 {
-  if (difop_sender_running_) {
-    difop_sender_running_ = false;
-    if (difop_sender_thread_.joinable()) {
-      difop_sender_thread_.join();
-    }
+  request_stop();
+  if (difop_sender_thread_.joinable()) {
+    difop_sender_thread_.join();
   }
 
   if (udp_socket_) {

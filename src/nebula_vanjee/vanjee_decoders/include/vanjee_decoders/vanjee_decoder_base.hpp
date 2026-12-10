@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -60,22 +61,29 @@ public:
   VanjeePacketDecodeResult unpack(
     const std::vector<uint8_t> & packet, uint64_t receive_time_ns) override
   {
-    util::Stopwatch decode_watch;
+    const bool measure_timing = config_ && config_->enable_debug_timing;
+    std::optional<util::Stopwatch> decode_watch;
+    if (measure_timing) {
+      decode_watch.emplace();
+    }
+    const auto elapsed = [&decode_watch]() -> uint64_t {
+      return decode_watch ? decode_watch->elapsed_ns() : 0ULL;
+    };
     callback_time_ns_ = 0;
     did_scan_complete_ = false;
 
     const auto kind = vanjee_packet::classify(packet.data(), packet.size());
     if (kind == vanjee_packet::PacketKind::DIFOP) {
-      return finish(decode_watch.elapsed_ns(), VanjeeDecodeError::NOT_MSOP);
+      return finish(elapsed(), VanjeeDecodeError::NOT_MSOP);
     }
     if (kind == vanjee_packet::PacketKind::UNKNOWN) {
-      return finish(decode_watch.elapsed_ns(), VanjeeDecodeError::NOT_MSOP);
+      return finish(elapsed(), VanjeeDecodeError::NOT_MSOP);
     }
     if (!accepts(kind)) {
-      return finish(decode_watch.elapsed_ns(), VanjeeDecodeError::NOT_MSOP);
+      return finish(elapsed(), VanjeeDecodeError::NOT_MSOP);
     }
     if (!vanjee_packet::validate_tail_and_checksum(packet.data(), packet.size())) {
-      return finish(decode_watch.elapsed_ns(), VanjeeDecodeError::PACKET_PARSE_FAILED);
+      return finish(elapsed(), VanjeeDecodeError::PACKET_PARSE_FAILED);
     }
 
     const auto header = vanjee_packet::parse_header(packet.data());
@@ -109,7 +117,7 @@ public:
 
     if (!decode_blocks(packet, kind, header)) {
       reset_scan();
-      return finish(decode_watch.elapsed_ns(), VanjeeDecodeError::CALIBRATION_MISSING);
+      return finish(elapsed(), VanjeeDecodeError::CALIBRATION_MISSING);
     }
 
     if (header.pkt_id == header.total_pkt_num && scan_started_) {
@@ -121,7 +129,7 @@ public:
     metadata.did_scan_complete = did_scan_complete_;
     metadata.clock_source = header.clock_source;  // 票 07 B4:失锁可见性带出 wrapper
     metadata.selected_scan_timestamp_ns = selected_scan_timestamp_ns_;  // 票外加固:合理性门取值
-    return finish(decode_watch.elapsed_ns(), std::move(metadata));
+    return finish(elapsed(), std::move(metadata));
   }
 
 protected:
@@ -259,9 +267,15 @@ private:
       static_cast<double>(scan_timestamp_ns_ % 1'000'000'000ULL) / 1e9;
 
     if (pointcloud_callback_) {
-      util::Stopwatch callback_watch;
+      const bool measure_timing = config_ && config_->enable_debug_timing;
+      std::optional<util::Stopwatch> callback_watch;
+      if (measure_timing) {
+        callback_watch.emplace();
+      }
       pointcloud_callback_(frames_[active_frame_], scan_timestamp_s);
-      callback_time_ns_ += callback_watch.elapsed_ns();
+      if (callback_watch) {
+        callback_time_ns_ += callback_watch->elapsed_ns();
+      }
     }
 
     // Hand the published buffer to the consumer, switch to the other one.

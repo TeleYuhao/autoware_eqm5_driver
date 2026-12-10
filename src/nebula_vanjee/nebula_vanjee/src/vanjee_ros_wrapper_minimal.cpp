@@ -43,6 +43,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -199,12 +200,12 @@ public:
         online_->packets_pub = create_publisher<nebula_msgs::msg::NebulaPackets>(
           "vanjee_packets", rclcpp::SensorDataQoS());
       }
-      online_->hw_interface.register_scan_callback(
+      online_->hw_interface->register_scan_callback(
         [this](std::vector<uint8_t> & packet,
                const drivers::connections::UdpSocket::RxMetadata & metadata) {
           on_packet(packet, metadata);
         });
-      const auto started = online_->hw_interface.sensor_interface_start();
+      const auto started = online_->hw_interface->sensor_interface_start();
       if (!started.has_value()) {
         RCLCPP_ERROR(
           get_logger(), "UDP 启动失败: %s (%s)",
@@ -212,6 +213,13 @@ public:
           started.error().message.c_str());
         throw std::runtime_error("sensor_interface_start failed");
       }
+      shutdown_callback_handle_ =
+        get_node_base_interface()->get_context()->add_on_shutdown_callback(
+          [weak_hw = std::weak_ptr<drivers::VanjeeHwInterface>(online_->hw_interface)]() {
+            if (auto hw = weak_hw.lock()) {
+              hw->request_stop();
+            }
+          });
       RCLCPP_INFO(
         get_logger(), "在线模式: 监听 %s:%u (传感器 %s)", config_->host_ip.c_str(),
         config_->data_port, config_->sensor_ip.c_str());
@@ -232,14 +240,26 @@ public:
       std::chrono::seconds(1), [this] { check_liveness(); });
   }
 
+  ~VanjeeMinimalNode() override
+  {
+    if (shutdown_callback_handle_) {
+      get_node_base_interface()->get_context()->remove_on_shutdown_callback(
+        *shutdown_callback_handle_);
+      shutdown_callback_handle_.reset();
+    }
+    if (online_) {
+      online_->hw_interface->sensor_interface_stop();
+    }
+  }
+
 private:
   struct OnlineMode
   {
     explicit OnlineMode(std::shared_ptr<const drivers::VanjeeSensorConfiguration> config)
-    : hw_interface(std::move(config))
+    : hw_interface(std::make_shared<drivers::VanjeeHwInterface>(std::move(config)))
     {
     }
-    drivers::VanjeeHwInterface hw_interface;
+    std::shared_ptr<drivers::VanjeeHwInterface> hw_interface;
     rclcpp::Publisher<nebula_msgs::msg::NebulaPackets>::SharedPtr packets_pub;
     std::unique_ptr<nebula_msgs::msg::NebulaPackets> current_scan{
       std::make_unique<nebula_msgs::msg::NebulaPackets>()};
@@ -269,7 +289,17 @@ private:
       static_cast<uint16_t>(declare_parameter<int64_t>("connection.sensor_difop_port", 3333));
     cfg.send_difop = declare_parameter<bool>("connection.send_difop", false);
     cfg.udp_socket_receive_buffer_size_bytes = static_cast<uint32_t>(
-      declare_parameter<int64_t>("connection.udp_socket_receive_buffer_size_bytes", 1000000));
+      declare_parameter<int64_t>(
+        "connection.udp_socket_receive_buffer_size_bytes",
+        cfg.udp_socket_receive_buffer_size_bytes));
+    const auto polling_interval_ms = declare_parameter<int64_t>(
+      "connection.polling_interval_ms", cfg.polling_interval_ms);
+    if (polling_interval_ms <= 0 || polling_interval_ms > std::numeric_limits<int32_t>::max()) {
+      throw std::runtime_error(
+        "connection.polling_interval_ms 必须在 [1, INT32_MAX] 范围内，实际: " +
+        std::to_string(polling_interval_ms));
+    }
+    cfg.polling_interval_ms = static_cast<int32_t>(polling_interval_ms);
 
     const float default_min = cfg.sensor_model == drivers::SensorModel::VANJEE_750 ? 0.01F : 0.5F;
     const float default_max = cfg.sensor_model == drivers::SensorModel::VANJEE_750 ? 30.0F : 260.0F;
@@ -310,14 +340,16 @@ private:
   void on_packet(
     std::vector<uint8_t> & packet, const drivers::connections::UdpSocket::RxMetadata & metadata)
   {
-    last_packet_ns_ = current_system_time_ns();
+    const uint64_t receive_time_ns =
+      metadata.timestamp_ns.has_value() ? *metadata.timestamp_ns : current_system_time_ns();
+    last_packet_ns_ = receive_time_ns;
     if (online_ && online_->packets_pub && online_->packets_pub->get_subscription_count() > 0) {
       if (!online_->current_scan) {
         online_->current_scan = std::make_unique<nebula_msgs::msg::NebulaPackets>();
       }
       nebula_msgs::msg::NebulaPacket packet_msg{};
-      packet_msg.stamp.sec = static_cast<int32_t>(last_packet_ns_ / 1'000'000'000ULL);
-      packet_msg.stamp.nanosec = static_cast<uint32_t>(last_packet_ns_ % 1'000'000'000ULL);
+      packet_msg.stamp.sec = static_cast<int32_t>(receive_time_ns / 1'000'000'000ULL);
+      packet_msg.stamp.nanosec = static_cast<uint32_t>(receive_time_ns % 1'000'000'000ULL);
       packet_msg.data = packet;
       if (online_->current_scan->packets.empty()) {
         online_->current_scan->header.stamp = packet_msg.stamp;
@@ -325,7 +357,7 @@ private:
       }
       online_->current_scan->packets.emplace_back(std::move(packet_msg));
     }
-    decode(packet, metadata.timestamp_ns.value_or(last_packet_ns_), true);
+    decode(packet, receive_time_ns, true);
   }
 
   void decode(
@@ -353,28 +385,35 @@ private:
         }
       }
       // 票 07 票外加固(用户已同意):时间尺度合理性门,只在 use_sensor_time=true
-      // 路径生效。取 select_timestamp() 返回的换算后帧时戳与主机 CLOCK_REALTIME
-      // (current_system_time_ns() 即 std::chrono::system_clock 取法,与收包戳
-      // 同源)之差 Δ;|Δ|>5s 判时间尺度异常,5s 节流 ERROR。这是合理性门而不是
-      // 补偿:5s 阈值远大于任何正常时延(百毫秒级),只用来拦 37 秒量级的时间
-      // 尺度错配。只报不纠正、不回退收包戳、不丢帧(fail-visible;方案文档 §6/§9)。
+      // 路径生效。复用包接收时刻避免逐包读 system_clock;仅离线 stamp=0 时于闭合帧回退一次。
       if (config_->use_sensor_time) {
-        const int64_t delta_ns =
-          static_cast<int64_t>(metadata.selected_scan_timestamp_ns) -
-          static_cast<int64_t>(current_system_time_ns());
-        // 文案与完整版 vanjee_ros_wrapper.cpp 逐字一致(评审建议:跨台 grep
-        // "time scale gate" 两版可统一排障);阈值共用 VANJEE_STAMP_SCALE_GATE_NS。
-        if (std::llabs(delta_ns) > drivers::VANJEE_STAMP_SCALE_GATE_NS) {
-          RCLCPP_ERROR_THROTTLE(
-            get_logger(), *get_clock(), 5000,
-            "Vanjee time scale gate (frame_id=%s): converted sensor stamp deviates "
-            "%.3f s from host clock (|delta| > 5 s), timestamp_offset_sec=%.3f. "
-            "Common causes: sensor-side UTC offset vs driver offset mismatch "
-            "(760A: utc_offset=0 -> driver -37, utc_offset=37 -> driver 0; "
-            "750E: always -37), or sensor not locked/synchronized. Report-only: "
-            "stamp kept, no frame dropped.",
-            frame_id_.c_str(), static_cast<double>(delta_ns) * 1e-9,
-            config_->timestamp_offset_sec);
+        const uint64_t host_ref_ns =
+          receive_time_ns != 0 ? receive_time_ns
+                               : (metadata.did_scan_complete ? current_system_time_ns() : 0ULL);
+        if (host_ref_ns != 0) {
+          const int64_t delta_ns =
+            static_cast<int64_t>(metadata.selected_scan_timestamp_ns) -
+            static_cast<int64_t>(host_ref_ns);
+          // 文案与完整版 vanjee_ros_wrapper.cpp 逐字一致(评审建议:跨台 grep
+          // "time scale gate" 两版可统一排障);阈值共用 VANJEE_STAMP_SCALE_GATE_NS。
+          if (std::llabs(delta_ns) > drivers::VANJEE_STAMP_SCALE_GATE_NS) {
+            const int64_t now_ns = get_clock()->now().nanoseconds();
+            if (
+              last_time_scale_gate_log_ns_ == 0 ||
+              (now_ns - last_time_scale_gate_log_ns_) >= 5'000'000'000LL) {
+              last_time_scale_gate_log_ns_ = now_ns;
+              RCLCPP_ERROR(
+                get_logger(),
+                "Vanjee time scale gate (frame_id=%s): converted sensor stamp deviates "
+                "%.3f s from host clock (|delta| > 5 s), timestamp_offset_sec=%.3f. "
+                "Common causes: sensor-side UTC offset vs driver offset mismatch "
+                "(760A: utc_offset=0 -> driver -37, utc_offset=37 -> driver 0; "
+                "750E: always -37), or sensor not locked/synchronized. Report-only: "
+                "stamp kept, no frame dropped.",
+                frame_id_.c_str(), static_cast<double>(delta_ns) * 1e-9,
+                config_->timestamp_offset_sec);
+            }
+          }
         }
       }
     }
@@ -454,6 +493,8 @@ private:
   uint64_t last_packet_ns_{0};
   uint64_t last_scan_ns_{0};
   uint64_t scans_published_{0};
+  int64_t last_time_scale_gate_log_ns_{0};
+  std::optional<rclcpp::OnShutdownCallbackHandle> shutdown_callback_handle_;
 };
 
 }  // namespace nebula::ros

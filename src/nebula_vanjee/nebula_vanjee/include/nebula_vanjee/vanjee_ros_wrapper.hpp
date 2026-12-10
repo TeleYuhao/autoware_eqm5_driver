@@ -109,15 +109,20 @@ public:
   explicit VanjeeRosWrapper(const rclcpp::NodeOptions & options);
   ~VanjeeRosWrapper() override;
 
+protected:
+  void receive_cloud_packet_callback(
+    std::vector<uint8_t> & packet,
+    const drivers::connections::UdpSocket::RxMetadata & metadata);
+
 private:
   struct OnlineMode
   {
     explicit OnlineMode(std::shared_ptr<const drivers::VanjeeSensorConfiguration> config)
-    : hw_interface(std::move(config))
+    : hw_interface(std::make_shared<drivers::VanjeeHwInterface>(std::move(config)))
     {
     }
 
-    drivers::VanjeeHwInterface hw_interface;
+    std::shared_ptr<drivers::VanjeeHwInterface> hw_interface;
     rclcpp::Publisher<nebula_msgs::msg::NebulaPackets>::SharedPtr packets_pub;
     std::unique_ptr<nebula_msgs::msg::NebulaPackets> current_scan_packets_msg{
       std::make_unique<nebula_msgs::msg::NebulaPackets>()};
@@ -152,9 +157,6 @@ private:
   void initialize_diagnostics();
   void publish_pointcloud_callback(
     const drivers::NebulaPointCloudPtr & pointcloud, double timestamp_s);
-  void receive_cloud_packet_callback(
-    std::vector<uint8_t> & packet,
-    const drivers::connections::UdpSocket::RxMetadata & metadata);
   void receive_packets_message_callback(
     std::unique_ptr<nebula_msgs::msg::NebulaPackets> packets_msg);
   void process_packet(
@@ -170,6 +172,9 @@ private:
   std::optional<drivers::VanjeeDriver> driver_;
 
   std::variant<std::monostate, OfflineMode, OnlineMode> runtime_mode_;
+  std::optional<rclcpp::OnShutdownCallbackHandle> shutdown_callback_handle_;
+  /// 实例级时间尺度合理性门 5 s 日志节流时间戳（避免跨节点/跨测试共享 static 状态）
+  int64_t last_time_scale_gate_log_ns_{0};
 };
 
 }  // namespace nebula::ros
