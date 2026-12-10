@@ -9,7 +9,7 @@ TZTEK SDK 配置 `hb_j5dev.json` 中 `port_N` 的 `N`，表示硬件采集端口
 _Avoid_: 通道号、端口号（与 socket 端口混淆）
 
 **相机编号（camera_0N）**:
-按占用的管道号升序排名得出的 1 基序号，用于话题名与 `frame_id`（管道号不连续时不等于 `pipeid + 1`）。
+按占用的管道号升序排名得出的 1 基序号，用于话题名与 `frame_id`（管道号不连续时不等于 `pipeid + 1`，也不等于标定档案的 Camera 编号）。物理位置与标定档案对应已于 2026-11-24 实车核对，见 `src/eqm5_camera/README.md` 的相机身份表。
 _Avoid_: camIdx（源码变量名）、pipeid+1 口径
 
 **相机掩码**:
@@ -68,7 +68,7 @@ CPLD 在 PPS 上升沿后输出的 NMEA 时间/日期/状态语句（串口 `/de
 _Avoid_: 时钟同步等待（与 PTP/NTP 协议混淆）
 
 **打戳（stamp）**:
-给传感器消息赋 `header.stamp`：INS 取协议 GPS 时间，Vanjee left/right/rear 取 PTP 同步后的包内设备采集时戳（front 暂取主机收包戳），相机取锚定 `CLOCK_REALTIME` 的 V4L2 捕获戳，毫米波与底盘 CAN 取主机 `now()`。
+给传感器消息赋 `header.stamp`：INS 取协议 GPS 时间，Vanjee 四台（left/right/rear/front）取 PTP 同步后的包内设备采集时戳（front 12-04 翻转收口），相机取锚定 `CLOCK_REALTIME` 的 V4L2 捕获戳，毫米波与底盘 CAN 取主机 `now()`。
 
 **use_sensor_time**:
 Vanjee 激光雷达驱动的时间戳开关：`true` 使用包内第一点采集时刻（受 `timestamp_offset_sec` 换算与 `VANJEE_STAMP_SCALE_GATE_NS` 合理性门约束），`false` 使用主机收包时刻。

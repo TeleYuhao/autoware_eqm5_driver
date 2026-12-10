@@ -173,7 +173,9 @@ ros2 topic hz /sensing/lidar/front/pointcloud_raw_ex   # 期望 ~10 Hz
 
 单独调试某一台时可用单雷达 launch：`vanjee_launch_all_hw.xml`。
 
-### 2. 环视相机 ×7（GMSL / TZTEK SDK，`src/eqm5_camera`）
+### 2. 相机 ×7（GMSL / TZTEK SDK，`src/eqm5_camera`）
+
+2026-11-24 实车核对：`camera_01/02/03/04/05/06/07` 依次为右环视、后视、前环视、左环视、前视 30°、后环视、前视 120°。话题编号与标定档案编号不同，完整对应见 [`src/eqm5_camera/README.md`](src/eqm5_camera/README.md#相机身份与标定档案2026-11-24-实车核对)。
 
 ```bash
 # 一次性系统准备（宿主机；udev + systemd oneshot，重启后持续生效）
@@ -188,7 +190,7 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true    # 等 INS 授时门�
 
 旧命令 `./tztek_camera.sh ros2 223 10 [raw]` 仍可用（薄壳转发上方 launch，
 参数原样映射）；脚本其余功能（demo/jpg/rtsp/show/init/parm/diag）不变。
-采集为硬件触发 30 Hz（`trig_fps`），发布限流 `fps_cap` 缺省 10——只丢发布帧不改采集。
+采集缺省自由运行 `trigger_mode=0`（2026-12-07 起授时链优先：硬件触发初始化会盖掉 CPLD 时间寄存器使 GPRMC/PPS 死锁；freerun 下 camera_06/07 为触发依赖型不出流，两难待厂家，见 `docs/INS掉帧60Hz根因-SPI控制器运行时休眠.md` §7）；发布限流 `fps_cap` 缺省 10——只丢发布帧不改采集。
 
 > **RT 护航（2026-11-11 实车根治，cb8cba2）**：TZTEK `libgeccam` 内部 20+ 线程
 > 写死 `SCHED_RR 90` 独占实时调度，曾把普通进程（rear 雷达/concat）饿成突发式
@@ -327,7 +329,8 @@ ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测
 | `/sensing/radar/{front,rear}/objects` | ARS408 毫米波（radar_msgs/RadarTracks，官方驱动） | ~13.5 Hz ×2（官方驱动上车后复测） |
 | `/controllon` `/controllat`（订阅） | 上位机 | — |
 
-**时间戳/时基**：主机钟由域控硬授时（`gpsd` + `/dev/pps1` → `chrony`）锁定到 UTC（INS 生产默认取消步进）；INS 取协议 GPS 时间，Vanjee `left/right/rear` 取域控 `eno1` PTP 同步后的设备采集时戳（`front` 暂取主机收包戳），相机取锚定 `CLOCK_REALTIME` 的 V4L2 捕获戳。全车时基总览、参数与排障见 `docs/ins570d-授时与时基统一方案.md` §6 及 `docs/授时v2-部署与验证说明.md`；录包后一键 δ 报告：`python3 src/eqm5_ins570d/tools/timesync_report.py <录包目录>`。
+**时间戳/时基**：主机钟由域控硬授时（`gpsd` + `/dev/pps1` → `chrony`）锁定到 UTC（INS 生产默认取消步进）；INS 取协议 GPS 时间，Vanjee 四台取域控 `eno1` PTP 同步后的设备采集时戳（`front` 12-04 翻转收口），相机取锚定 `CLOCK_REALTIME` 的 V4L2 捕获戳。全车时基总览、参数与排障见 `docs/ins570d-授时与时基统一方案.md` §6 及 `docs/授时v2-部署与验证说明.md`；录包后一键 δ 报告：`python3 src/eqm5_ins570d/tools/timesync_report.py <录包目录>`。
+**INS 掉到 60Hz（相机运行一段时间后）**：根因为 SPI 控制器运行时休眠导致 WK2124 FIFO 溢出，已由系统服务 `eqm5-spi-awake.service` 修复，见 `docs/INS掉帧60Hz根因-SPI控制器运行时休眠.md`。
 
 ## Autoware 整机栈（0.53 全 GPU 形态，docker `autoware-eqm5`）
 
@@ -340,7 +343,7 @@ ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测
 ### 生产形态与常用旋钮（入口 `autoware_eqm5.launch.xml`）
 
 - **点云预处理与拼接**：`use_cuda_pipeline:=true` + `use_cuda_ground_segmentation:=true`；`ring_outlier_filter` CPU/CUDA 两版均已兼容 760 降序与 750 升序方位角；`concat` 定版参数 `noise_window=0.15 / timeout_sec=0.25`（rear 760A 帧周期 99.950ms 相对 750E 100.000ms ±50ms 扫动，不再收紧）。
-- **相机与融合**：camera_01/02/04 + `camera_info_fixed`；`roi_cluster_fusion` 段错误已随 OpenCV 4.8 隔离修复，`use_camera_lidar_fusion` 暂默认 `false` 待实车窗口切回。
+- **相机与融合**：旧解压脚本仍处理 `camera_01/02/04`，它们分别为右环视、后视、左环视，不能视作前向三相机（前向三台 = `camera_03/05/07`）。2026-11-24 台架融合链使用前视 `camera_07/05`；`roi_cluster_fusion` 段错误已随 OpenCV 4.8 隔离修复，`use_camera_lidar_fusion` 暂默认 `false`，标签写入尚待独立目标验证。
 - **其余旋钮**：`use_agnocast`（默认 0）、`use_multithread`（默认 true）、`container_package_override` / `container_executable_override` / `container_prefix`（实验/gdb 调试用）。
 - **台架标准脚本（宿主 `~/bench/`，容器内执行）**：`bench_fullstack_053.sh`（全栈 240s 验证）、`l1_sensing_replay.sh`（单链计费）、`bench_ab_v27.sh`（A/B 双跑）、`meter_budget.sh`（检测链标准计量态）。
 

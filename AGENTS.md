@@ -46,6 +46,8 @@
 
 - **三树覆盖顺序**：`/home/autoware` < `/home/eqm5/description`（**fork 版 `autoware_launch` 为运行时权威**，`pointcloud_container.launch.py` 等补丁须两树同步）< `/home/eqm5/driver`。
 - **OpenCV 4.8 隔离禁恢复**：`/lib/cv48_dev_quarantine/` 隔离了厂商 4.8.0 开发文件（仅保留 `.so.408` 运行时），勿恢复；污染审计用 `find <install> -name "*.so"`（**勿加 `-type f`**，symlink-install 全是软链）查 `readelf -d | grep libopencv_.*\.so\.408`；重编若报 `Could NOT find Threads` 先删 `build/<pkg>`。
+  - **2026-11-13 车机复核：`/lib` 的 4.8 残留已整体消失**（`.so.408` 运行时与 `cv48_dev_quarantine/` 均不在，疑被 TZTEK v6.2.1 固件更新清除）——`/lib` 现无任何 OpenCV，比上条更干净；代价是 `camera_drive/ros2_demo` 等废弃厂商二进制自此无法运行（本就已废弃）。审计命令仍可用于历史核对。
+  - **`/opt/opencv-cuda`（2026-11-13 装）= 4.14.0 CUDA 独立前缀**（CUDA 12.6 / arch 8.7 / cuDNN 8.9.4 DNN CUDA 后端 / contrib / Py3.10 绑定），rpath 自闭、不在任何默认搜索路径，系统 4.5.4 与 colcon 构建零影响。纪律：**严禁**把它的 lib 加进全局 `LD_LIBRARY_PATH` 或 colcon `CMAKE_PREFIX_PATH`（SONAME `.so.414` ≠ 系统 `.so.407`，混了只会响亮报错，但仍别混）；C++ 引用必须显式 `set(OpenCV_DIR /opt/opencv-cuda/lib/cmake/opencv4)`；Python 绑定按 numpy 1.21.5 编译，numpy≥2 环境勿 import。用法与自检：`/opt/opencv-cuda/README-usage.md`、`tools/verify_cuda_opencv.py`。
 - **DDS 与 agnocast**：生产必须 `export CYCLONEDDS_URI=file:///home/autoware/cyclonedds.xml`（防 4.8MB×10Hz 投递塌陷；已持久化 `multicast-lo.service`）。`cuda_blackboard` **切勿带 `ENABLE_AGNOCAST=1` 重编**；`autoware_agnocast_wrapper` 自身须带该宏编而 4 个下游包禁带。
 - **容器内 ROS CLI 诊断三件套**：① 在**所有 `source .../setup.bash` 之后**再 `export CYCLONEDDS_URI=`（否则 env hook 写回）；② `ros2 daemon stop`；③ 容器 `/dev` 为启动快照，宿主机后建设备节点须 `docker exec -u root mknod` 补。回放参数：`launch_sensing_driver:=false launch_vehicle_interface:=false use_sim_time:=true`。
 - **台架脚本（统一在 `~/bench/`）**：`bench_fullstack_053.sh` / `l1_sensing_replay.sh` / `bench_ab_v27.sh` / `meter_budget.sh`（检测链标准态，须含静态 `map→base_link` TF）。复杂台架落独立脚本用 `setsid bash` 跑（防内嵌 `bash -c` 被 `pkill -f` 自杀），验证新建 PID 与 `ros2 pkg prefix`，优先用 `timesync_report.py` 等仓内工具；模型变体看文件字节不看名字，检测链跳过看 `grep -c "Fail to preprocess"`；结论注明成立前提、机理推断标为假设；立新票前 `ls <票据目录> | sort -n | tail -1` 防撞号。
@@ -54,9 +56,9 @@
 ## 现行授时与已知坑
 
 - **授时口径**（权威见 `docs/ins570d-授时与时基统一方案.md`）：生产已取消 INS 步进（`ins_sync_host_clock:=false`，`chrony` 为系统钟唯一调节者；应急步进须保门先停其余传感器）。授时门默认读 `/tmp/eqm5_ins.log`，设 `TIMESYNC_GATE_SOURCE=chrony` 切 v2 判据（仅 `GPSD`/`PPS` 带 `*` 放行），运维见 `docs/授时v2-部署与验证说明.md`。
-- **雷达打戳与拼接**：GM `utc_offset=0` 下雷达原生输出 UTC，`Vanjee750_{left,right}` 与 `Vanjee760_rear` 已切 `use_sensor_time: true`（不配 offset），`Vanjee760_front` 保持 `false`；驱动含 `clock_source != 3` 5s 节流告警及 5s 合理性门 `VANJEE_STAMP_SCALE_GATE_NS`。760 方位角降序、750 升序；`concat` 定版 `noise_window=0.15 / timeout_sec=0.25`（rear 99.950ms 相对 750E 100.000ms ±50ms 扫动，不再收紧 0.05）；回放台架 4× wrapper 无硬件 exit -6 属良性。
-- **INS 与雷达**：实机 `88B@100Hz@115200`，改 L1/L2/L3 毒帧门必跑 selftest T10~T13；`pe_ars408_ros` 须先收 `0x201` RadarState 才出目标。
-- **相机**：`camera_0N` 端口序权威为 `hb_j5dev.json` 与 `.scratch/vehicle-trip-20261106-checklist.md` §③（待出图实景终验）；时间戳 `stamp_offset_ns` 默认 0，标定用 `tools/calib/calib_camera_latency.py`；生产重编仅走 `colcon build --packages-select eqm5_camera`，`tztek_camera.sh` 仅旧 demo 分支用 sudo。
+- **雷达打戳与拼接**：GM `utc_offset=0` 下雷达原生输出 UTC，四台已全切 `use_sensor_time: true`（不配 offset；front 12-04 翻转、12-07 180s 正式窗 +4.65ppm 收口）；四雷达 yaml `publish.*` 已落配置（`aw_points/aw_points_ex/debug=false`，`pointcloud_raw/packets=true`）；驱动含 `clock_source != 3` 5s 节流告警及 5s 合理性门 `VANJEE_STAMP_SCALE_GATE_NS`。760 方位角降序、750 升序；`concat` 定版 `noise_window=0.15 / timeout_sec=0.25`（rear 99.950ms 相对 750E 100.000ms ±50ms 扫动，不再收紧 0.05）；回放台架 4× wrapper 无硬件 exit -6 属良性。
+- **INS 与雷达**：实机 `88B@100Hz@115200`，改 L1/L2/L3 毒帧门必跑 selftest T10~T13；`pe_ars408_ros` 须先收 `0x201` RadarState 才出目标。**INS 掉 60Hz（相机满载后）已定因收口**：根因 = SPI 控制器 `c260000.spi` 运行时休眠致 WK2124 FIFO 溢出，车机已固化 `eqm5-spi-awake.service`（开机禁休眠），见 `docs/INS掉帧60Hz根因-SPI控制器运行时休眠.md`；"WK2124 被相机拖坏须迁原生 UART"旧说法作废（票 02 closed-unnecessary）。
+- **相机**：`camera_0N` 端口序与标定档案对应**已于 2026-11-24 出图实景终验收口**（七路全错位纠偏，权威身份表 = `src/eqm5_camera/README.md`，内参行序有 `selftest` 守卫；外参行序在 description 树 `sensor_kit_calibration.yaml`）；采集缺省 `trigger_mode=0` freerun（授时链优先——硬件触发 init 会盖 CPLD 时间寄存器杀 GPRMC/PPS，垫片方案已按用户指令还原；freerun 下 camera_06/07 不出流，两难待厂家）；时间戳 `stamp_offset_ns` 默认 0，标定用 `tools/calib/calib_camera_latency.py`；生产重编仅走 `colcon build --packages-select eqm5_camera`，`tztek_camera.sh` 仅旧 demo 分支用 sudo。
 
 ## 必读文档
 
