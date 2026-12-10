@@ -411,12 +411,11 @@ void VanjeeRosWrapper::publish_pointcloud_callback(
   };
 
   if (has_subscribers(publishers_.vanjee_points)) {
-    // agnocast 双路径发布器：publish_from 内部按编译门/运行门选 shm loaned
-    // 就地填充或堆构造直发（vanjee_agnocast_transport.hpp）
-    auto msg = nebula::ros::to_ros_msg(*pointcloud);
-    msg.header.stamp = cloud_stamp;
-    msg.header.frame_id = frame_id_;
-    publishers_.vanjee_points->publish_from(msg);
+    // 直接向传输层分配/借用的目标消息就地填充，消除先转完整 PointCloud2 再整云拷贝的双重开销
+    publishers_.vanjee_points->publish_direct(
+      [this, &pointcloud, &cloud_stamp](sensor_msgs::msg::PointCloud2 & msg) {
+        fill_point_cloud2(msg, *pointcloud, cloud_stamp, frame_id_);
+      });
   }
   if (has_subscribers(publishers_.aw_points)) {
     publish_all(

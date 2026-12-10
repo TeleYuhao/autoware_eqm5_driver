@@ -18,6 +18,7 @@
 #include "packet_builder.hpp"
 #include "real_msop_fixture.hpp"
 
+#include <nebula_core_ros/point_cloud_conversions.hpp>
 #include <nebula_msgs/msg/nebula_packet.hpp>
 #include <nebula_msgs/msg/nebula_packets.hpp>
 #include <rcl_interfaces/msg/log.hpp>
@@ -964,6 +965,215 @@ TEST(VanjeeRosWrapperTest, MultiThreadedContainerOnlineShutdownConvergesInSingle
     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
       .count();
   EXPECT_LT(elapsed_ms, 120);
+}
+
+namespace
+{
+void expect_pointcloud2_exact_eq(
+  const sensor_msgs::msg::PointCloud2 & actual, const sensor_msgs::msg::PointCloud2 & expected)
+{
+  EXPECT_EQ(actual.header.stamp.sec, expected.header.stamp.sec);
+  EXPECT_EQ(actual.header.stamp.nanosec, expected.header.stamp.nanosec);
+  EXPECT_EQ(actual.header.frame_id, expected.header.frame_id);
+  EXPECT_EQ(actual.height, expected.height);
+  EXPECT_EQ(actual.width, expected.width);
+  EXPECT_EQ(actual.point_step, expected.point_step);
+  EXPECT_EQ(actual.row_step, expected.row_step);
+  EXPECT_EQ(actual.is_bigendian, expected.is_bigendian);
+  EXPECT_EQ(actual.is_dense, expected.is_dense);
+  ASSERT_EQ(actual.fields.size(), expected.fields.size());
+  for (size_t i = 0; i < expected.fields.size(); ++i) {
+    EXPECT_EQ(actual.fields[i].name, expected.fields[i].name) << "field " << i;
+    EXPECT_EQ(actual.fields[i].offset, expected.fields[i].offset) << "field " << i;
+    EXPECT_EQ(actual.fields[i].datatype, expected.fields[i].datatype) << "field " << i;
+    EXPECT_EQ(actual.fields[i].count, expected.fields[i].count) << "field " << i;
+  }
+  ASSERT_EQ(actual.data.size(), expected.data.size());
+  if (!expected.data.empty()) {
+    EXPECT_EQ(std::memcmp(actual.data.data(), expected.data.data(), expected.data.size()), 0);
+  }
+}
+
+std::pair<NebulaPointCloudPtr, double> decode_real_750e_reference(
+  const std::vector<uint8_t> & packet)
+{
+  auto ref_cfg = std::make_shared<VanjeeSensorConfiguration>(
+    vanjee_test::make_config(SensorModel::VANJEE_750));
+  const auto calib_or_err = VanjeeCalibrationConfiguration::from_files(
+    std::string(VANJEE_DECODERS_SOURCE_DIR) + "/calibration/Vanjee_750E_HA.csv",
+    std::string(VANJEE_DECODERS_SOURCE_DIR) + "/calibration/Vanjee_750E_VA.csv");
+  if (!calib_or_err.has_value()) {
+    ADD_FAILURE() << "750E calibration load failed: " << calib_or_err.error();
+    return {nullptr, 0.0};
+  }
+  NebulaPointCloudPtr ref_cloud;
+  double ref_stamp_s = 0.0;
+  VanjeeDriver ref_driver(
+    ref_cfg, std::make_shared<VanjeeCalibrationConfiguration>(calib_or_err.value()),
+    [&](const NebulaPointCloudPtr & cloud, double stamp_s) {
+      ref_cloud = cloud;
+      ref_stamp_s = stamp_s;
+    });
+  const auto res = ref_driver.parse_cloud_packet(packet, 0);
+  if (!res.metadata_or_error.has_value()) {
+    ADD_FAILURE() << "750E reference decode failed";
+    return {nullptr, 0.0};
+  }
+  return {ref_cloud, ref_stamp_s};
+}
+}  // namespace
+
+TEST(VanjeeRosWrapperTest, PointCloudPublisherDirectFillMatchesReferenceAndGatesEmptySub)
+{
+  const auto packet = vanjee_test::make_closing_real_750e_msop_packet();
+  const auto [ref_cloud, ref_stamp_s] = decode_real_750e_reference(packet);
+  ASSERT_NE(ref_cloud, nullptr);
+  ASSERT_GT(ref_cloud->size(), 0u);
+
+  const rclcpp::Time expected_stamp(static_cast<int64_t>(ref_stamp_s * 1e9));
+  auto expected_msg = nebula::ros::to_ros_msg(*ref_cloud);
+  expected_msg.header.stamp = expected_stamp;
+  expected_msg.header.frame_id = "left_lidar";
+
+  auto ctx = std::make_shared<rclcpp::Context>();
+  ctx->init(0, nullptr);
+
+  rclcpp::NodeOptions pub_opts;
+  pub_opts.context(ctx).use_intra_process_comms(true);
+  auto pub_node = std::make_shared<rclcpp::Node>("direct_fill_pub_node", pub_opts);
+  auto pc_pub =
+    make_vanjee_points_publisher(pub_node.get(), "direct_fill_points", rclcpp::SensorDataQoS());
+
+  // 零订阅门控拦截：has_subscribers()==false 时不分配也不触发填充，空 FillFn 返回 false
+  ASSERT_FALSE(pc_pub->has_subscribers());
+  EXPECT_FALSE(pc_pub->publish_direct(PointCloudPublisher::FillFn{}));
+
+  size_t fill_calls = 0;
+  if (pc_pub->has_subscribers()) {
+    pc_pub->publish_direct([&](sensor_msgs::msg::PointCloud2 &) { ++fill_calls; });
+  }
+  EXPECT_EQ(fill_calls, 0u);
+
+  // 挂载进程内订阅者后，单次 publish_direct 应恰好调用一次填充回调并逐字节匹配参考输出
+  rclcpp::NodeOptions sub_opts;
+  sub_opts.context(ctx).use_intra_process_comms(true);
+  auto sub_node = std::make_shared<rclcpp::Node>("direct_fill_sub_node", sub_opts);
+
+  std::mutex mtx;
+  sensor_msgs::msg::PointCloud2::UniquePtr received_msg;
+  auto sub = sub_node->create_subscription<sensor_msgs::msg::PointCloud2>(
+    "direct_fill_points", rclcpp::SensorDataQoS(),
+    [&](sensor_msgs::msg::PointCloud2::UniquePtr msg) {
+      std::lock_guard lock(mtx);
+      received_msg = std::move(msg);
+    });
+
+  ASSERT_TRUE(pc_pub->has_subscribers());
+  const bool published = pc_pub->publish_direct([&](sensor_msgs::msg::PointCloud2 & dst) {
+    ++fill_calls;
+    // 预设脏数据模拟复用借用缓冲，验证 fill_point_cloud2 会清理/覆写 fields 与 data
+    dst.fields.resize(2);
+    dst.fields[0].name = "stale";
+    dst.data.assign(16, 0xAB);
+    fill_point_cloud2(dst, *ref_cloud, expected_stamp, "left_lidar");
+  });
+  EXPECT_TRUE(published);
+  EXPECT_EQ(fill_calls, 1u);
+
+  rclcpp::ExecutorOptions exec_opts;
+  exec_opts.context = ctx;
+  rclcpp::executors::SingleThreadedExecutor exec(exec_opts);
+  exec.add_node(pub_node);
+  exec.add_node(sub_node);
+
+  const auto deadline = std::chrono::steady_clock::now() + 1000ms;
+  while (std::chrono::steady_clock::now() < deadline) {
+    exec.spin_some();
+    {
+      std::lock_guard lock(mtx);
+      if (received_msg) break;
+    }
+    std::this_thread::sleep_for(5ms);
+  }
+
+  {
+    std::lock_guard lock(mtx);
+    ASSERT_NE(received_msg, nullptr);
+    expect_pointcloud2_exact_eq(*received_msg, expected_msg);
+  }
+
+  ctx->shutdown("test done");
+}
+
+TEST(VanjeeRosWrapperTest, DirectFillLoopbackWrapperMatchesReferenceAndGatesZeroSubscribers)
+{
+  const auto packet = vanjee_test::make_closing_real_750e_msop_packet();
+  const auto [ref_cloud, ref_stamp_s] = decode_real_750e_reference(packet);
+  ASSERT_NE(ref_cloud, nullptr);
+
+  auto expected_msg = nebula::ros::to_ros_msg(*ref_cloud);
+  expected_msg.header.stamp = rclcpp::Time(static_cast<int64_t>(ref_stamp_s * 1e9));
+  expected_msg.header.frame_id = "left_lidar";
+
+  auto ctx = std::make_shared<rclcpp::Context>();
+  ctx->init(0, nullptr);
+
+  constexpr uint16_t k_port = 23206;
+  auto wrapper = std::make_shared<VanjeeRosWrapper>(
+    make_750e_test_options(ctx, "vanjee_direct_fill_loopback", true, k_port));
+
+  // 零订阅期注入第一包：订阅门控应拦截分配与发布
+  ASSERT_EQ(wrapper->count_subscribers("vanjee_points"), 0u);
+  ASSERT_TRUE(send_udp_packet(k_port, packet));
+  std::this_thread::sleep_for(30ms);
+
+  rclcpp::NodeOptions sub_opts;
+  sub_opts.context(ctx);
+  auto observer = std::make_shared<rclcpp::Node>("direct_fill_observer", sub_opts);
+
+  std::mutex mtx;
+  std::vector<sensor_msgs::msg::PointCloud2::SharedPtr> received_clouds;
+  auto sub = observer->create_subscription<sensor_msgs::msg::PointCloud2>(
+    "vanjee_points", rclcpp::SensorDataQoS(),
+    [&](sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+      std::lock_guard lock(mtx);
+      received_clouds.push_back(std::move(msg));
+    });
+
+  rclcpp::ExecutorOptions exec_opts;
+  exec_opts.context = ctx;
+  rclcpp::executors::SingleThreadedExecutor exec(exec_opts);
+  exec.add_node(wrapper);
+  exec.add_node(observer);
+
+  const auto discover_deadline = std::chrono::steady_clock::now() + 1000ms;
+  while (std::chrono::steady_clock::now() < discover_deadline &&
+         wrapper->count_subscribers("vanjee_points") == 0) {
+    exec.spin_some();
+    std::this_thread::sleep_for(5ms);
+  }
+  ASSERT_GE(wrapper->count_subscribers("vanjee_points"), 1u);
+
+  // 订阅就绪后注入第二包：直接填充路径应完整发布并与 to_ros_msg 逐字节一致
+  ASSERT_TRUE(send_udp_packet(k_port, packet));
+
+  const auto wait_deadline = std::chrono::steady_clock::now() + 1000ms;
+  while (std::chrono::steady_clock::now() < wait_deadline) {
+    exec.spin_some();
+    {
+      std::lock_guard lock(mtx);
+      if (!received_clouds.empty()) break;
+    }
+    std::this_thread::sleep_for(5ms);
+  }
+
+  {
+    std::lock_guard lock(mtx);
+    ASSERT_EQ(received_clouds.size(), 1u);
+    expect_pointcloud2_exact_eq(*received_clouds.front(), expected_msg);
+  }
+
+  ctx->shutdown("test done");
 }
 
 }  // namespace
