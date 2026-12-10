@@ -67,6 +67,8 @@ if [ "$UNAME_M" = "aarch64" ]; then
         "$TMP/test_yuv" || FAIL=1
     fi
 else
+    "$CXX" -fsyntax-only -std=c++17 -Wall -Wextra -I"$DIR/sdk/inc" \
+        "$DIR/selftest/test_yuv_order.cpp" || FAIL=1
     echo "SKIP: 非 aarch64（$UNAME_M 不可链接车机 libyuv），上车后重跑本脚本补验"
 fi
 
