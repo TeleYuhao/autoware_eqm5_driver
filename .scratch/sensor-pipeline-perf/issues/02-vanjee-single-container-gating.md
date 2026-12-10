@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: 万集雷达 UDP 轮询收敛、并行停机、8 MB 缓冲对齐与逐包多余时钟消除
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] 默认启动编排加载四路雷达组件进同一独立多线程容器，四路 `pointcloud_raw_ex` 话题命名空间正确且互不串扰，传参切回最小依赖独立节点时仍可正常拉起（已由 `test_vanjee_launch` 与本地实拉 `vanjee_eqm5_all.launch.xml` 验证；车机实车 Agnocast 容器执行器切换及 `tegrastats` 收益核验顺延至票 07）
 - [x] 默认参数下 ROS 图中不再广告 `pointcloud_raw` 与 `vanjee_packets`，重开开关时 `订阅门控` 对跨进程 DDS 与容器内进程内订阅均准确放行（零订阅时不执行重组或包拷贝）
