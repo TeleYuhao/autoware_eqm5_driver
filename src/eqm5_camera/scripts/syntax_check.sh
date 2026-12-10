@@ -85,5 +85,56 @@ for f in "$DIR/src/mgr_camear_raw.cpp" "$DIR/src/mgr_camear_jpegenc.cpp"; do
     fi
 done
 
-[ "$FAIL" -eq 0 ] && echo "eqm5_camera 语法守卫: src/*.cpp (含 EQM5_AGNOCAST_ENABLED=1) 全部通过"
+# JetPack Multimedia API 条件编译语法守卫：用最小桩头覆盖 -DEQM5_HAS_JETSON_MMAPI=1（含 Agnocast 组合）
+cat > "$STUB_DIR/jpeglib.h" <<'EOF'
+#pragma once
+typedef enum {
+  JCS_UNKNOWN,
+  JCS_GRAYSCALE,
+  JCS_RGB,
+  JCS_YCbCr,
+  JCS_CMYK,
+  JCS_YCCK
+} J_COLOR_SPACE;
+EOF
+
+cat > "$STUB_DIR/NvJpegEncoder.h" <<'EOF'
+#pragma once
+#include <cstdint>
+#include "jpeglib.h"
+class NvBuffer;
+class NvJPEGEncoder {
+public:
+  static NvJPEGEncoder * createJPEGEncoder(const char * comp_name);
+  ~NvJPEGEncoder();
+  int encodeFromFd(
+    int fd, J_COLOR_SPACE color_space, unsigned char ** out_buf,
+    unsigned long & out_buf_size, int quality = 75);
+  int encodeFromBuffer(
+    NvBuffer & buffer, J_COLOR_SPACE color_space, unsigned char ** out_buf,
+    unsigned long & out_buf_size, int quality = 75);
+  void setCropRect(uint32_t left, uint32_t top, uint32_t width, uint32_t height);
+  void setScaledEncodeParams(uint32_t scaled_width, uint32_t scaled_height);
+};
+EOF
+
+for f in "$DIR/src/mgr_camear.cpp" "$DIR/src/mgr_camear_jpegenc.cpp"; do
+    if ! g++ -fsyntax-only -std=c++17 -Wall -Wextra -DTZTEK_V4L2_DMA -DEQM5_HAS_JETSON_MMAPI=1 \
+        $INC -I"$STUB_DIR" -I"$DIR/include" -I"$DIR/include/eqm5_camera" -I"$DIR/src" \
+        -I"$DIR/sdk/inc" -I"$DIR/sdk/inc/libyuv" "$f" 2>"/tmp/eqm5_camera_synerr.$$"; then
+        FAIL=$((FAIL + 1))
+        echo "=== FAIL (EQM5_HAS_JETSON_MMAPI=1): $f"
+        head -15 "/tmp/eqm5_camera_synerr.$$"
+    fi
+    if ! g++ -fsyntax-only -std=c++17 -Wall -Wextra -DTZTEK_V4L2_DMA \
+        -DEQM5_HAS_JETSON_MMAPI=1 -DEQM5_AGNOCAST_ENABLED=1 \
+        $INC -I"$STUB_DIR" -I"$DIR/include" -I"$DIR/include/eqm5_camera" -I"$DIR/src" \
+        -I"$DIR/sdk/inc" -I"$DIR/sdk/inc/libyuv" "$f" 2>"/tmp/eqm5_camera_synerr.$$"; then
+        FAIL=$((FAIL + 1))
+        echo "=== FAIL (EQM5_HAS_JETSON_MMAPI=1 + EQM5_AGNOCAST_ENABLED=1): $f"
+        head -15 "/tmp/eqm5_camera_synerr.$$"
+    fi
+done
+
+[ "$FAIL" -eq 0 ] && echo "eqm5_camera 语法守卫: src/*.cpp (含 EQM5_AGNOCAST_ENABLED=1 与 EQM5_HAS_JETSON_MMAPI=1) 全部通过"
 exit "$FAIL"
