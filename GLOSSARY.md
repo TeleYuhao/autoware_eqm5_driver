@@ -30,7 +30,15 @@ _Avoid_: 限频、降频
 Bresenham 整数预算累加限流器，用于在发布端把相机输出频率压到 `fps_cap`。
 
 **raw 链 / compressed 链**:
-相机节点的两条互斥发布路径：`raw` 链发布未压缩 `rgb8` `Image`，`compressed` 链经硬件 JPEG 编码发布 `CompressedImage`。
+相机节点仅有的两条互斥图像发布路径（不含 H.264/H.265 视频流）：`raw` 链经硬件加速转换发布未压缩 `rgb8` `Image` 直喂感知，`compressed` 链经硬件 JPEG 编码发布 `CompressedImage` 供录包。
+
+**RT 兜底守卫（rt_watchdog）**:
+定期将相机进程内残余 `SCHED_RR`/`SCHED_FIFO` 线程降级为 `SCHED_OTHER` 的安全网机制，用于防范旧二进制或外部环境导致的实时调度继承饿死（现行 `libgeccam` 本身不自建 RT 线程）。
+_Avoid_: 压制 SDK 内部 RT 线程
+
+**订阅门控**:
+仅在存在活跃订阅者（含跨进程 DDS 与同容器进程内订阅）时才执行可选点云重组或原始数据包拷贝的发布端按需开销拦截机制。
+_Avoid_: 禁用话题、关闭话题
 
 ## 时基与授时
 
