@@ -2,9 +2,9 @@
 
 **What to build:** 在目标平台 Orin 容器内以 `-DCMAKE_BUILD_TYPE=Release`（并覆测 `-DEQM5_AGNOCAST=ON` 双路径构建）完成 `nebula_vanjee` 与 `eqm5_camera` 全量编译与实车综合验收，收齐性能、像素正确性与稳定性定量基线并回写验收记录。
 
-**Blocked by:** 02: 万集四路雷达合入独立多线程组件容器、默认裁剪冗余话题并补全进程内订阅门控, 03: 消除万集 vanjee_points 发布路径双重整云拷贝, 05: 相机 raw 链 Orin VIC 硬件色彩转换与 BGRA → rgb8 自动降级, 06: 相机 compressed 链 Orin VIC 预处理与 NvJPEGEncoder::encodeFromFd 全硬件 DMA-BUF 编码
+**Blocked by:** None（前置票 02、03、05、06 均已合入 `feature/sensor-pipeline-perf` 并完成 `x86_64` 验证；本票需在目标 Orin 车机执行）
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [ ] Orin 容器内 `Release` 编译命中真实 JetPack Multimedia API 头文件并全绿，运行 `bash src/eqm5_camera/selftest.sh`（含 `aarch64` `libyuv` 字节序守卫）全部通过
 - [ ] 万集单容器（`component_container_mt`）vs 旧四进程实测：`tegrastats` CPU/RSS 对比记录在案，四路 `pointcloud_raw_ex` 稳态 ~10 Hz，ROS 图中默认无 `pointcloud_raw` 与 `vanjee_packets`，Ctrl-C 停机快速干净
