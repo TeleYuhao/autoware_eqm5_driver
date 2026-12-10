@@ -128,7 +128,7 @@ if(EQM5_AGNOCAST)
     ${agnocastlib_INCLUDE_DIRS})
   target_link_libraries(tztek_camera_component
     ${agnocastlib_LIBRARIES} autoware_agnocast_wrapper agnocast)
-  target_link_directories(tztek_camera_component PRIVATE
+  target_link_directories(tztek_camera_component PUBLIC
     ${autoware_agnocast_wrapper_DIR}/../../../lib
     ${agnocastlib_DIR}/../../../lib)
   target_compile_definitions(tztek_camera_component PRIVATE
