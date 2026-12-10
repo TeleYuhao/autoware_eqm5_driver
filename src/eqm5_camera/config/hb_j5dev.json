@@ -1,7 +1,7 @@
 {
 	"global": {
 		"init_in_seq": 1,
-        "trigger_mode": 1,
+        "trigger_mode": 0,
         "partial_enable":1,
 		"env" : {
 			"CAM_LOGLEVEL": "5",

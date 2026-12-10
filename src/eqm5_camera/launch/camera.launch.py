@@ -2,7 +2,7 @@
 """
 EQM5 7 路 GMSL 相机启动（替代旧命令 ./tztek_camera.sh ros2 223 10 [raw]）。
 
-  ros2 launch eqm5_camera camera.launch.py                 # 缺省 = 7 路 jpeg 10fps（现网等价）
+  ros2 launch eqm5_camera camera.launch.py                 # 缺省 = 7 路 jpeg 10fps
   ros2 launch eqm5_camera camera.launch.py format:=raw     # raw rgb8 直喂
   ros2 launch eqm5_camera camera.launch.py mask:=15        # 只启用 0~3 号相机
 
@@ -97,10 +97,9 @@ def generate_launch_description():
                               description='SDK RT 线程降级守卫(libgeccam 的 RR90 线程会饿死整机调度,'
                                           '见 scripts/rt_demote_watchdog.sh 头注);设 EQM5_CAMERA_RT_PRIO 时守卫自动退避'),
         DeclareLaunchArgument('config_path', default_value='',
-                              description='设备配置 json 路径（空=包内缺省 hb_j5dev.json 硬件触发）。'
-                                          '台架/无 CPLD 场景用 hb_j5dev_freerun.json（trigger_mode=0）：'
-                                          'trigger_mode=1 时 SDK 驱动 PWM 触发输出会电气干扰 INS 串口链路'
-                                          '（见 .scratch/ins-link-degradation/issues/01）'),
+                              description='设备配置 json 路径（空=包内缺省 hb_j5dev.json，'
+                                          '12-07 起默认 trigger_mode=0 自由运行，授时链优先；'
+                                          '硬件触发杀 GPRMC/PPS 的背景见 .scratch/ins-link-degradation/issues/01）'),
     ]
 
     gate = ExecuteProcess(
