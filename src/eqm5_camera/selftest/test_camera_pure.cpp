@@ -256,6 +256,24 @@ static void test_intrinsics()
     CHECK((in.nD == 8 && std::string(in.distortion_model) == "rational_polynomial") ||
       (in.nD == 4 && std::string(in.distortion_model) == "equidistant"));
   }
+  // 行序守卫（2026-11-24 实车出图终验）：行 = 话题号-1，但话题挂的物理相机 ≠ 同号档案——
+  // 端口序与档案序七路全部错位（曾按"端口序=档案序"把七路内外参全挂错，融合链全 0 标签）。
+  // 以各档案 fx 签名（七路互不相同）锁行序，换相机/换接线后须重做终验再改此处。
+  static const int kTopicArchive[7] = {7, 3, 4, 6, 1, 5, 2};  // 话题 camera_0N → 标定档案号
+  static const double kArchiveFx[8] = {0.0,
+    3666.662139287,   // Camera1 前视30°
+    1016.833375084,   // Camera2 前视120°
+    1015.909848474,   // Camera3 后视
+    517.6811052247,   // Camera4 前环视
+    516.8996968662,   // Camera5 后环视
+    518.1534203230,   // Camera6 左环视
+    517.7707867116};  // Camera7 右环视
+  for (int i = 0; i < 7; ++i) {
+    const double fx = g_CamIntrinsics[i].K[0];
+    const double want = kArchiveFx[kTopicArchive[i]];
+    CHECK(want - 1e-9 < fx && fx < want + 1e-9);  // 行序 = {右环视,后视,前环视,左环视,前视30°,后环视,前视120°}
+    CHECK_EQ_STR(eqm5_camera::frame_id(i), "camera_0" + std::to_string(i + 1) + "_optical_link");
+  }
 }
 
 int main(int argc, char ** argv)

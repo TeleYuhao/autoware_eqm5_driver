@@ -77,6 +77,7 @@ add_executable(tztek_camera_node
 
 target_include_directories(tztek_camera_node PRIVATE
   include
+  include/eqm5_camera
   src
   "${SDK_DIR}/inc"
   "${SDK_DIR}/inc/libyuv"

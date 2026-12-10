@@ -13,10 +13,28 @@
 - 话题按 Autoware 规范：`/sensing/camera/camera_0N/image/compressed`（jpeg，缺省）、
   `/sensing/camera/camera_0N/image_raw`（raw rgb8 直喂）、`.../camera_info`
 - frame_id `camera_0N_optical_link`；内参硬编码于
-  `include/eqm5_camera/camera_intrinsics.h`（编号口径已由票③定版为端口序；
-  物理安装对应仍须出图实景终验）
+  `include/eqm5_camera/camera_intrinsics.h`；物理身份和标定档案对应见下表
 - SDK（`.so` + 头文件）vendored 于 `sdk/`（仅 aarch64 车机可用；x64 开发机
   CMake 自动跳过构建，纯逻辑自检走 `selftest.sh`）
+
+## 相机身份与标定档案（2026-11-24 实车核对）
+
+`camera_0N` 按实际占用的 SDK 管道顺序编号，**不等于**标定档案 `CameraN`；
+换相机或重接线后须重新核对画面、内参和外参。本表依据实车画面与点云投影核对。
+
+| 话题编号 | 实际位置 | 标定档案 | 镜头 / 畸变模型 |
+|---|---|---|---|
+| `camera_01` | 右环视 | Camera7 | H190XA / equidistant |
+| `camera_02` | 后视 | Camera3 | H120UA / rational_polynomial |
+| `camera_03` | 前环视 | Camera4 | H190XA / equidistant |
+| `camera_04` | 左环视 | Camera6 | H190XA / equidistant |
+| `camera_05` | 前视 30° | Camera1 | H30X / rational_polynomial |
+| `camera_06` | 后环视 | Camera5 | H190XA / equidistant |
+| `camera_07` | 前视 120° | Camera2 | H120UA / rational_polynomial |
+
+七路原始分辨率均为 1920×1080。前向三台为 `camera_03/05/07`；
+2026-11-24 车载台架融合链使用 `camera_07/05`，`camera_03` 鱼眼暂未入链。
+记录与验证边界见 `.scratch/camera-lidar-fusion/issues/01-fusion-chain-live-bringup.md`。
 
 ## 快速上手
 
@@ -120,12 +138,12 @@ YUY2→I420→rgb8 两步（与旧版逐位一致）。
 
 ## 已知事项 / 遗留
 
-1. **camera_0N 物理安装对应未终验**（编号口径已由票③定版为端口序，权威 = hb_j5dev.json port 表），出图实景终验保留在上车清单。
+1. 物理身份已于 2026-11-24 实车核对，见“相机身份与标定档案”；换相机或重新接线后需重新核验。
 2. JPEG 链时间戳借 FIFO 队列传递（旧版借"文件名字符串+sscanf"传同一值，
    等价改造无磁盘 IO）；SDK `JPEGENC_MODE_MEMORY` 内存回调改造已落票
   `.scratch/perf-headroom/issues/16-camera-jpegenc-memory-mode.md`（wontfix 候选）。
 3. 已废弃的 `camera_drive/demo/ros2_demo` 二进制已清理移除。
-4. 上车验收清单：出图实景终验 camera_0N 物理对应（必要时调内参表行序）；raw 模式 ≥60s 长稳
+4. 上车验收清单：换相机或重接线后复核 camera_0N 物理对应及内外参（含 sensor_kit_calibration.yaml 外参行序）；raw 模式 ≥60s 长稳
    重点观察第 8~10s 是否停帧（`ros2 topic hz`）；重启后免 sudo 直起（udev 生效）；
    `ros2 topic hz /sensing/camera/camera_01/image/compressed` ≈ fps_cap。
 5. 票 27（JPEG 送编解耦）车机验收项：与旧版 jpeg 输出 md5 一致、7 路 10Hz
