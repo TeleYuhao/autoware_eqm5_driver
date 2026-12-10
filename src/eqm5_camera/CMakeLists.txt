@@ -86,6 +86,25 @@ target_include_directories(tztek_camera_component PRIVATE
 target_compile_definitions(tztek_camera_component PRIVATE TZTEK_V4L2_DMA)
 target_compile_options(tztek_camera_component PRIVATE -Wall -Wextra)
 
+# JetPack Multimedia API（NvJpegEncoder.h）：存在时启用 VIC + NvJPEGEncoder 全硬件
+# DMABUF 零拷贝编码路径；NvJPEGEncoder 符号已由 vendored libjpegenc.so 导出，无需
+# 重复编译 NvJpegEncoder.cpp（避免重复符号）。缺失时回退 libyuv + libjpegenc。
+find_path(JETSON_MMAPI_INCLUDE_DIR
+  NAMES NvJpegEncoder.h
+  PATHS /usr/src/jetson_multimedia_api/include
+  NO_DEFAULT_PATH
+)
+if(JETSON_MMAPI_INCLUDE_DIR)
+  target_include_directories(tztek_camera_component PRIVATE "${JETSON_MMAPI_INCLUDE_DIR}")
+  if(EXISTS "${JETSON_MMAPI_INCLUDE_DIR}/libjpeg-8b")
+    target_include_directories(tztek_camera_component PRIVATE "${JETSON_MMAPI_INCLUDE_DIR}/libjpeg-8b")
+  endif()
+  target_compile_definitions(tztek_camera_component PRIVATE EQM5_HAS_JETSON_MMAPI=1)
+  message(STATUS "eqm5_camera: 检测到 ${JETSON_MMAPI_INCLUDE_DIR}/NvJpegEncoder.h，启用 HW DMABUF JPEG 路径")
+else()
+  message(STATUS "eqm5_camera: 未找到 NvJpegEncoder.h，compressed 链使用 libyuv + libjpegenc 回退路径")
+endif()
+
 # Jetson NvBuf 多媒体库：TZTEK 宿主系统在 .../tegra/，clean JetPack 容器镜像
 # （autoware-dev:clean-jp62）在 .../nvidia/（ADR-0002 容器化），两处候选都找
 find_library(NVBUFSURFACE_LIB nvbufsurface
