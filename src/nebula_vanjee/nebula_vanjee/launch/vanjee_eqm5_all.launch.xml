@@ -1,65 +1,123 @@
 <?xml version="1.0"?>
 <launch>
   <!-- EQM5 四雷达一键启动（760 前/后 + 750 左/右）
-       每台雷达一个节点实例，靠各自的配置文件区分（IP/端口/frame_id），
-       话题按 namespace 自动归位:
-         /sensing/lidar/front/pointcloud_raw_ex  (vanjee_points remap, 预处理链输入)
-         /sensing/lidar/front/pointcloud_raw     (厂家 XYZIRT, 自检/对比用)
-         ... 其余三路同理
+       默认形态：四路 VanjeeRosWrapper 组件装入同一个独立多线程组件容器
+       （rclcpp_components/component_container_mt，节点名 /vanjee_container，
+       严禁与下游含 cuda_blackboard 的 pointcloud_container 混装）。
+       各雷达保持绝对命名空间（/sensing/lidar/{front,rear,left,right}）与
+       vanjee_points -> pointcloud_raw_ex 重映射，生产 yaml 默认仅发布 pointcloud_raw_ex。
        用法:
          ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml
          ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml launch_hw:=false
-         最小版构建的车机加: wrapper_exec:=vanjee_ros_wrapper_minimal
-       单独调一台时用单雷达 launch（vanjee_launch_all_hw.xml）更方便看日志。
+         Agnocast 容器切换:
+           ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml container_pkg:=<pkg> container_exec:=<exec>
+         最小依赖独立进程兜底回退:
+           ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml standalone:=true
        注意 namespace 必须写绝对路径（/sensing/lidar/...）：2026-11-02 实测，
        相对写法在 autoware 栈内启动时会被顶层 sensing 组件的 push-ros-namespace
        再叠一层，话题落到 /sensing/sensing/lidar/...，预处理链（绝对话题名）收不到。 -->
 
   <arg name="launch_hw" default="true"/>
-  <arg name="wrapper_exec" default="vanjee_ros_wrapper_node"
-       description="完整版 vanjee_ros_wrapper_node / 最小版 vanjee_ros_wrapper_minimal"/>
+  <arg name="standalone" default="false"
+       description="true=退回四路独立进程兜底形态，false=合入单个独立多线程组件容器"/>
+  <arg name="wrapper_exec" default="vanjee_ros_wrapper_minimal"
+       description="standalone:=true 时使用的独立节点可执行名（默认最小版 vanjee_ros_wrapper_minimal）"/>
+  <arg name="container_pkg" default="rclcpp_components"
+       description="组件容器包名（切 Agnocast 容器执行器时覆写）"/>
+  <arg name="container_exec" default="component_container_mt"
+       description="组件容器可执行名（默认多线程 component_container_mt；切 Agnocast 时覆写）"/>
+  <arg name="container_name" default="vanjee_container"
+       description="独立万集组件容器节点名（与 pointcloud_container 进程隔离）"/>
 
-  <!-- 760 前 -->
-  <group>
-    <push_ros_namespace namespace="/sensing/lidar/front"/>
-    <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_front" output="screen">
+  <!-- 默认：四路组件单容器 -->
+  <node_container pkg="$(var container_pkg)" exec="$(var container_exec)"
+                  name="$(var container_name)" namespace="/" output="screen"
+                  unless="$(var standalone)">
+    <!-- 760 前 -->
+    <composable_node pkg="nebula_vanjee" plugin="nebula::ros::VanjeeRosWrapper"
+                     name="vanjee_front" namespace="/sensing/lidar/front">
       <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee760_front.param.yaml" allow_substs="true"/>
       <param name="launch_hw" value="$(var launch_hw)"/>
       <!-- Autoware 1.8.0 preprocessing input contract (PointXYZIRCAEDT). -->
       <remap from="vanjee_points" to="pointcloud_raw_ex"/>
-    </node>
-  </group>
+      <extra_arg name="use_intra_process_comms" value="true"/>
+    </composable_node>
 
-  <!-- 760 后 -->
-  <group>
-    <push_ros_namespace namespace="/sensing/lidar/rear"/>
-    <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_rear" output="screen">
+    <!-- 760 后 -->
+    <composable_node pkg="nebula_vanjee" plugin="nebula::ros::VanjeeRosWrapper"
+                     name="vanjee_rear" namespace="/sensing/lidar/rear">
       <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee760_rear.param.yaml" allow_substs="true"/>
       <param name="launch_hw" value="$(var launch_hw)"/>
       <!-- Autoware 1.8.0 preprocessing input contract (PointXYZIRCAEDT). -->
       <remap from="vanjee_points" to="pointcloud_raw_ex"/>
-    </node>
-  </group>
+      <extra_arg name="use_intra_process_comms" value="true"/>
+    </composable_node>
 
-  <!-- 750 左 -->
-  <group>
-    <push_ros_namespace namespace="/sensing/lidar/left"/>
-    <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_left" output="screen">
+    <!-- 750 左 -->
+    <composable_node pkg="nebula_vanjee" plugin="nebula::ros::VanjeeRosWrapper"
+                     name="vanjee_left" namespace="/sensing/lidar/left">
       <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee750_left.param.yaml" allow_substs="true"/>
       <param name="launch_hw" value="$(var launch_hw)"/>
       <!-- Autoware 1.8.0 preprocessing input contract (PointXYZIRCAEDT). -->
       <remap from="vanjee_points" to="pointcloud_raw_ex"/>
-    </node>
-  </group>
+      <extra_arg name="use_intra_process_comms" value="true"/>
+    </composable_node>
 
-  <!-- 750 右 -->
-  <group>
-    <push_ros_namespace namespace="/sensing/lidar/right"/>
-    <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_right" output="screen">
+    <!-- 750 右 -->
+    <composable_node pkg="nebula_vanjee" plugin="nebula::ros::VanjeeRosWrapper"
+                     name="vanjee_right" namespace="/sensing/lidar/right">
       <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee750_right.param.yaml" allow_substs="true"/>
       <param name="launch_hw" value="$(var launch_hw)"/>
       <!-- Autoware 1.8.0 preprocessing input contract (PointXYZIRCAEDT). -->
       <remap from="vanjee_points" to="pointcloud_raw_ex"/>
-    </node>
+      <extra_arg name="use_intra_process_comms" value="true"/>
+    </composable_node>
+  </node_container>
+
+  <!-- 兜底形态：最小依赖独立节点 -->
+  <group if="$(var standalone)">
+    <!-- 760 前 -->
+    <group>
+      <push_ros_namespace namespace="/sensing/lidar/front"/>
+      <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_front" output="screen">
+        <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee760_front.param.yaml" allow_substs="true"/>
+        <param name="launch_hw" value="$(var launch_hw)"/>
+        <!-- Autoware 1.8.0 preprocessing input contract (PointXYZIRCAEDT). -->
+        <remap from="vanjee_points" to="pointcloud_raw_ex"/>
+      </node>
+    </group>
+
+    <!-- 760 后 -->
+    <group>
+      <push_ros_namespace namespace="/sensing/lidar/rear"/>
+      <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_rear" output="screen">
+        <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee760_rear.param.yaml" allow_substs="true"/>
+        <param name="launch_hw" value="$(var launch_hw)"/>
+        <!-- Autoware 1.8.0 preprocessing input contract (PointXYZIRCAEDT). -->
+        <remap from="vanjee_points" to="pointcloud_raw_ex"/>
+      </node>
+    </group>
+
+    <!-- 750 左 -->
+    <group>
+      <push_ros_namespace namespace="/sensing/lidar/left"/>
+      <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_left" output="screen">
+        <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee750_left.param.yaml" allow_substs="true"/>
+        <param name="launch_hw" value="$(var launch_hw)"/>
+        <!-- Autoware 1.8.0 preprocessing input contract (PointXYZIRCAEDT). -->
+        <remap from="vanjee_points" to="pointcloud_raw_ex"/>
+      </node>
+    </group>
+
+    <!-- 750 右 -->
+    <group>
+      <push_ros_namespace namespace="/sensing/lidar/right"/>
+      <node pkg="nebula_vanjee" exec="$(var wrapper_exec)" name="vanjee_right" output="screen">
+        <param from="$(find-pkg-share nebula_vanjee)/config/Vanjee750_right.param.yaml" allow_substs="true"/>
+        <param name="launch_hw" value="$(var launch_hw)"/>
+        <!-- Autoware 1.8.0 preprocessing input contract (PointXYZIRCAEDT). -->
+        <remap from="vanjee_points" to="pointcloud_raw_ex"/>
+      </node>
+    </group>
   </group>
 </launch>

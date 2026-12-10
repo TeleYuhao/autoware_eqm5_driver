@@ -49,6 +49,12 @@ class PointCloudPublisher
 public:
   virtual ~PointCloudPublisher() = default;
   virtual uint32_t get_subscription_count() const = 0;
+  virtual uint32_t get_intra_process_subscription_count() const = 0;
+  /// 是否存在活跃订阅者（跨进程 DDS 与同容器进程内订阅之和非零）
+  bool has_subscribers() const
+  {
+    return get_subscription_count() > 0 || get_intra_process_subscription_count() > 0;
+  }
   /// 用源消息发布：agnocast=shm loaned 就地填充 / DDS=堆构造直发
   virtual void publish_from(const sensor_msgs::msg::PointCloud2 & src) = 0;
 
@@ -84,7 +90,14 @@ public:
   {
   }
 
-  uint32_t get_subscription_count() const override { return pub_->get_subscription_count(); }
+  uint32_t get_subscription_count() const override
+  {
+    return static_cast<uint32_t>(pub_->get_subscription_count());
+  }
+  uint32_t get_intra_process_subscription_count() const override
+  {
+    return static_cast<uint32_t>(pub_->get_intra_process_subscription_count());
+  }
 
   void publish_from(const sensor_msgs::msg::PointCloud2 & src) override
   {
@@ -112,6 +125,7 @@ public:
   }
 
   uint32_t get_subscription_count() const override { return pub_->get_subscription_count(); }
+  uint32_t get_intra_process_subscription_count() const override { return 0u; }
 
   void publish_from(const sensor_msgs::msg::PointCloud2 & src) override
   {

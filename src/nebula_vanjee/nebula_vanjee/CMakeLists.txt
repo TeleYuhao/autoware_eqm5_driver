@@ -171,6 +171,9 @@ if(BUILD_TESTING)
       test_vanjee_ros_wrapper
       PRIVATE VANJEE_DECODERS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../vanjee_decoders"
               NEBULA_VANJEE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+    find_package(ament_cmake_pytest REQUIRED)
+    ament_add_pytest_test(test_vanjee_launch tests/test_vanjee_launch.py)
   endif()
 endif()
 
