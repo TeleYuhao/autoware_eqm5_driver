@@ -96,7 +96,7 @@ void CCameraMgr::setCamPublish()
  */
 void CCameraMgr::callbackImage(
   int n_chan, struct timespec st_time, int n_width, int n_height,
-  unsigned char * p_data, int n_datalen, void * p_user_data)
+  unsigned char * p_data, int n_datalen, int n_dmabuff_fd, void * p_user_data)
 {
   CCameraMgr * p_cam_mgr = static_cast<CCameraMgr *>(p_user_data);
   if (p_cam_mgr == nullptr) {
@@ -139,11 +139,13 @@ void CCameraMgr::callbackImage(
   }
   p_cam_mgr->m_llFrame++;
 
-  /* 送入发布链（raw: 限流+I420 拷贝入池，发布线程转换发布；jpeg: 限流+送硬件编码） */
+  /* 送入发布链（透传 dmabuff_fd 供后续 VIC/NVJPG 硬件路径消费，同时保留指针回退） */
   if (p_cam_mgr->m_pCamerajpeg) {
-    p_cam_mgr->m_pCamerajpeg->Save(n_chan, st_time, n_width, n_height, p_data, n_datalen);
+    p_cam_mgr->m_pCamerajpeg->Save(
+      n_chan, st_time, n_width, n_height, p_data, n_datalen, n_dmabuff_fd);
   }
   if (p_cam_mgr->m_pCameraraw) {
-    p_cam_mgr->m_pCameraraw->Save(n_chan, st_time, n_width, n_height, p_data, n_datalen);
+    p_cam_mgr->m_pCameraraw->Save(
+      n_chan, st_time, n_width, n_height, p_data, n_datalen, n_dmabuff_fd);
   }
 }

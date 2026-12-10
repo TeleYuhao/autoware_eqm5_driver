@@ -16,6 +16,7 @@
 #include "eqm5_camera/stamp_offset.h"
 #include "frame_gate.hpp"
 #include "frame_pool.hpp"
+#include "../src/image_publisher_base.h"
 
 static int g_total = 0;
 static int g_failed = 0;
@@ -276,6 +277,71 @@ static void test_intrinsics()
   }
 }
 
+namespace
+{
+class FakeDirectImagePub final : public eqm5_camera::IImagePub
+{
+public:
+  bool PublishDirect(
+    struct timespec st_time, std::size_t alloc_bytes, const FillFn & fill_fn) override
+  {
+    if (alloc_bytes == 0 || !fill_fn) {
+      return false;
+    }
+    std::vector<unsigned char> buf(alloc_bytes, 0);
+    const int written = fill_fn(buf.data(), alloc_bytes);
+    if (written <= 0 || static_cast<std::size_t>(written) > alloc_bytes) {
+      return false;
+    }
+    buf.resize(static_cast<std::size_t>(written));
+    last_ts = st_time;
+    last_payload = std::move(buf);
+    ++publish_count;
+    return true;
+  }
+
+  int publish_count = 0;
+  struct timespec last_ts {};
+  std::vector<unsigned char> last_payload;
+};
+}  // namespace
+
+static void test_image_pub_contract()
+{
+  FakeDirectImagePub pub;
+  struct timespec ts {123, 456};
+
+  // 直填写入并支持实际长度收缩
+  const bool ok = pub.PublishDirect(
+    ts, 16, [](unsigned char * dst, std::size_t cap) -> int {
+      CHECK(cap == 16);
+      dst[0] = 0xAA;
+      dst[1] = 0xBB;
+      dst[2] = 0xCC;
+      return 3;
+    });
+  CHECK(ok);
+  CHECK(pub.publish_count == 1);
+  CHECK(pub.last_ts.tv_sec == 123 && pub.last_ts.tv_nsec == 456);
+  CHECK(pub.last_payload.size() == 3);
+  CHECK(pub.last_payload[0] == 0xAA && pub.last_payload[1] == 0xBB && pub.last_payload[2] == 0xCC);
+
+  // fill_fn 返回 <= 0 时取消发布
+  CHECK(!pub.PublishDirect(ts, 8, [](unsigned char *, std::size_t) -> int { return 0; }));
+  CHECK(pub.publish_count == 1);
+
+  // 兼容 Publisher(ts, data, len) 经 PublishDirect 转发
+  const unsigned char raw[4] = {1, 2, 3, 4};
+  const struct timespec ts2 {200, 300};
+  CHECK(pub.Publisher(ts2, raw, 4));
+  CHECK(pub.publish_count == 2);
+  CHECK(pub.last_ts.tv_sec == 200 && pub.last_ts.tv_nsec == 300);
+  CHECK(pub.last_payload == std::vector<unsigned char>({1, 2, 3, 4}));
+  CHECK(!pub.Publisher(ts, nullptr, 4));
+  CHECK(!pub.Publisher(ts, raw, 0));
+  CHECK(pub.publish_count == 2);
+}
+
 int main(int argc, char ** argv)
 {
   if (argc < 2) {
@@ -291,6 +357,7 @@ int main(int argc, char ** argv)
   test_frame_pool();
   test_stamp_offset();
   test_intrinsics();
+  test_image_pub_contract();
 
   std::printf("eqm5_camera selftest: %d/%d 项通过\n", g_total - g_failed, g_total);
   return g_failed == 0 ? 0 : 1;

@@ -221,6 +221,76 @@ with open(os.path.join(dir_cam, 'launch', 'camera.launch.py'), encoding='utf-8')
     cam_src = f.read()
 for k in ('mask', 'fps_cap', 'format', 'stamp_offset_ns', 'qos_reliable', 'qos_depth'):
     check(f"'{k}'" in cam_src, f'launch 应下发节点参数 {k}')
+check("DeclareLaunchArgument('rt_watchdog', default_value='true'" in cam_src,
+      'rt_watchdog 应保持默认启用（true）')
+check('pointcloud_container' not in cam_src,
+      'camera.launch.py 不得混入 pointcloud_container')
+
+# ---- 组件化注册、发布直填消拷贝、Agnocast camera_info 与 dmabuff_fd 契约静态守卫 ----
+with open(os.path.join(dir_cam, 'package.xml'), encoding='utf-8') as f:
+    pkg_xml = f.read()
+check('<depend>rclcpp_components</depend>' in pkg_xml,
+      'package.xml 应声明 rclcpp_components 依赖')
+
+with open(os.path.join(dir_cam, 'CMakeLists.txt'), encoding='utf-8') as f:
+    cmake_src = f.read()
+check('rclcpp_components_register_node' in cmake_src,
+      'CMakeLists.txt 应使用 rclcpp_components_register_node 注册组件')
+check('add_executable(tztek_camera_node' in cmake_src,
+      'CMakeLists.txt 应保留 tztek_camera_node 独立可执行入口')
+check('NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64"' in cmake_src,
+      'CMakeLists.txt 应保留非 aarch64 跳过节点构建门控')
+cmake_code = '\n'.join(ln for ln in cmake_src.splitlines() if not ln.lstrip().startswith('#'))
+check('pointcloud_container' not in cmake_code,
+      'CMakeLists.txt 不得耦合 pointcloud_container')
+
+with open(os.path.join(dir_cam, 'src', 'tztek_camera_node.cpp'), encoding='utf-8') as f:
+    node_src = f.read()
+check('RCLCPP_COMPONENTS_REGISTER_NODE' in node_src,
+      'tztek_camera_node.cpp 应调用 RCLCPP_COMPONENTS_REGISTER_NODE')
+check('rclcpp::NodeOptions' in node_src,
+      'TztekCameraNode 构造函数应接受 rclcpp::NodeOptions')
+
+with open(os.path.join(dir_cam, 'src', 'mgr_camera_raw.h'), encoding='utf-8') as f:
+    raw_h = f.read()
+with open(os.path.join(dir_cam, 'src', 'mgr_camear_raw.cpp'), encoding='utf-8') as f:
+    raw_cpp = f.read()
+check('m_pRgb' not in raw_h and 'm_pRgb' not in raw_cpp,
+      'CMgrCameraRaw 不得再持有中间图像缓冲 m_pRgb')
+check('PublishDirect' in raw_cpp,
+      'CMgrCameraRaw::PubRoutine 应通过 PublishDirect 直写发布器目标缓冲')
+
+with open(os.path.join(dir_cam, 'src', 'camera_publish.cpp'), encoding='utf-8') as f:
+    pub_cpp = f.read()
+check('std::make_unique<sensor_msgs::msg::CompressedImage>' in pub_cpp and
+      'std::make_unique<sensor_msgs::msg::Image>' in pub_cpp and
+      'pub_->publish(std::move(msg))' in pub_cpp,
+      'DDS 发布路径应构造 unique_ptr 并以 std::move 发布')
+
+with open(os.path.join(dir_cam, 'src', 'agnocast_transport.hpp'), encoding='utf-8') as f:
+    agno_hpp = f.read()
+agno_flat = ' '.join(agno_hpp.split())
+check('agnocast::create_publisher<MsgT>( node.get()' in agno_flat or
+      'agnocast::create_publisher<MsgT>(node.get()' in agno_flat,
+      'AgnocastPub 构造应透传 node.get() 而非丢弃节点引用')
+check('setup_camera_info' in agno_hpp and 'info_pub_->publish(info_)' in agno_hpp,
+      'Agnocast 分支应建立并同步 1:1 发布 DDS camera_info')
+check(agno_hpp.find('borrow_loaned_message') < agno_hpp.find('info_pub_->publish'),
+      'Agnocast 分支应在 borrow_loaned_message 成功后才发 camera_info，保证 1:1 对齐')
+
+with open(os.path.join(dir_cam, 'src', 'v4l2cam.hpp'), encoding='utf-8') as f:
+    v4l2_h = f.read()
+with open(os.path.join(dir_cam, 'src', 'v4l2cam.cpp'), encoding='utf-8') as f:
+    v4l2_cpp = f.read()
+check('nDmaBufFd' in v4l2_h or 'dmabuff_fd' in v4l2_h,
+      'src/v4l2cam.hpp 的回调签名应包含 DMA-BUF fd 参数')
+check('m_pNvbuff[buf.index].dmabuff_fd' in v4l2_cpp,
+      'v4l2cam.cpp 应在 IO_METHOD_DMA 下向回调传递 dmabuff_fd')
+
+with open(os.path.join(dir_cam, 'scripts', 'rt_demote_watchdog.sh'), encoding='utf-8') as f:
+    wd_sh = f.read()
+check('不自建' in wd_sh or '调度继承' in wd_sh,
+      'rt_demote_watchdog.sh 头注应准确说明防范实时调度继承残余（libgeccam 不自建 RT 线程）')
 
 # ---- bringup eqm5_all.launch.py ----
 br = load(os.path.join(ws, 'src', 'eqm5_sensors_bringup', 'launch', 'eqm5_all.launch.py'), 'bringup_launch')

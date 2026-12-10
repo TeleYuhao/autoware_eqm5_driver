@@ -8,128 +8,139 @@
  *   运行期：环境变量 ENABLE_AGNOCAST=1（逐节点读定）——决定本节点用哪条路径
  *   门控关/环境未设 → 恒走 DDS，行为与历史逐位一致
  *
- * camera_info 恒走 DDS（~1KB 小消息，A2R 桥使 agnocast 话题对 DDS 订阅者可见，
- * DDS 话题对 agnocast 订阅者经 R2A 桥可见——不做双路复刻）。
- *
- * ⚠ 上车核对清单（本机无 wrapper 源码，两处签名以车端
- *   autoware_core/common/autoware_agnocast_wrapper/README.md 为准，见
- *   docs/archive/容器化与agnocast车测指南.md §6）：
- *   ① agnocast.hpp 的包含路径（agnocast 包 or wrapper 导出）
- *   ② agnocast::create_publisher / borrow_loaned_message 的签名与本文件
- *      use_agnocast_impl() 内三行的匹配（不一致时只需改这一个函数）
+ * camera_info 恒走 DDS（~1KB 小消息，与图像 1:1 同戳发送，维持下游
+ * message_filters 对齐契约；仅在 borrow_loaned_message 成功且写入有效后发送，
+ * 防止 SHM 池耗尽丢帧时产生孤儿 camera_info）。
  */
+#include <cstddef>
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "camera_publish.h"
+#include "eqm5_camera/camera_naming.h"
+#include "eqm5_camera/stamp_offset.h"
 #include "image_publisher_base.h"
 
 #if defined(EQM5_AGNOCAST_ENABLED)
-#include "agnocast/agnocast.hpp"  // ⚠ 核对①：包含路径以车端 wrapper/agnocast 包导出为准
+#include "agnocast/agnocast.hpp"
 
 namespace eqm5_camera
 {
 namespace agno_detail
 {
 
-/// agnocast 适配器：把"借 loaned 消息→填充→发布"收进 IImagePub 接口
+/// agnocast 适配器：把"借 loaned 消息 → 回调直写 → 同步发 DDS camera_info → 发布"收进 IImagePub 接口
 template <typename MsgT>
-class AgnocastPub final : public IImagePub
+class AgnocastPub : public IImagePub
 {
 public:
-  AgnocastPub(const std::string & topic, const PublisherQos & qos)
+  AgnocastPub(
+    rclcpp::Node::SharedPtr node, const std::string & topic, const std::string & info_topic,
+    int cam_idx, int width, int height, const PublisherQos & qos, long long stamp_offset_ns,
+    const char * chain_tag)
+  : frame_id_(eqm5_camera::frame_id(cam_idx)), offset_ns_(stamp_offset_ns)
   {
-    pub_ = agnocast::create_publisher<MsgT>(topic, qos.to_qos());  // ⚠ 核对②：签名
+    pub_ = agnocast::create_publisher<MsgT>(
+      node.get(), topic, qos.to_qos(), agnocast::PublisherOptions{});
+    setup_camera_info(
+      node, cam_idx, info_topic, width, height, qos, info_pub_, info_, frame_id_, chain_tag);
   }
 
-  bool Publisher(struct timespec st_time, const unsigned char * data, int data_len) override
+  bool PublishDirect(
+    struct timespec st_time, std::size_t alloc_bytes, const FillFn & fill_fn) override
   {
-    auto loaned = pub_->borrow_loaned_message();  // ⚠ 核对②：借出语义
-    if (!loaned) {
-      return false;  // SHM 池耗尽：与帧池满同策略，丢本帧
+    if (alloc_bytes == 0 || !fill_fn) {
+      return false;
     }
-    fill(*loaned, st_time, data, data_len);
+    auto loaned = pub_->borrow_loaned_message();
+    if (!loaned) {
+      return false;  // SHM 池耗尽：与帧池满同策略，丢本帧（同时不发孤儿 camera_info）
+    }
+
+    st_time = apply_stamp_offset(st_time, offset_ns_);
+    fill_metadata(*loaned, st_time);
+    loaned->data.resize(alloc_bytes);
+    const int written = fill_fn(loaned->data.data(), alloc_bytes);
+    if (written <= 0 || static_cast<std::size_t>(written) > alloc_bytes) {
+      return false;
+    }
+    if (static_cast<std::size_t>(written) != alloc_bytes) {
+      loaned->data.resize(static_cast<std::size_t>(written));
+    }
+
+    // 1:1 同戳通过 DDS 发送 camera_info（先发 info 后发 image，对齐 DDS 路径时序）
+    if (info_pub_) {
+      info_.header.stamp = loaned->header.stamp;
+      info_pub_->publish(info_);
+    }
     pub_->publish(std::move(loaned));
     return true;
   }
 
 protected:
-  virtual void fill(MsgT & msg, struct timespec st_time, const unsigned char * data,
-    int data_len) const = 0;
+  virtual void fill_metadata(MsgT & msg, struct timespec st_time) const = 0;
+
   typename agnocast::Publisher<MsgT>::SharedPtr pub_;
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr info_pub_;
+  sensor_msgs::msg::CameraInfo info_;
+  std::string frame_id_;
+  long long offset_ns_ = 0;
 };
 
 class AgnocastRawPub final : public AgnocastPub<sensor_msgs::msg::Image>
 {
 public:
-  AgnocastRawPub(const std::string & topic, int cam_idx, int width, int height,
+  AgnocastRawPub(
+    rclcpp::Node::SharedPtr node, const std::string & topic, int cam_idx, int width, int height,
     const PublisherQos & qos, long long stamp_offset_ns)
-  : AgnocastPub<sensor_msgs::msg::Image>(topic, qos),
-    width_(width), height_(height), offset_ns_(stamp_offset_ns)
+  : AgnocastPub<sensor_msgs::msg::Image>(
+      node, topic, derived_camera_info_topic(topic, 1), cam_idx, width, height, qos,
+      stamp_offset_ns, "raw"),
+    width_(width), height_(height)
   {
-    frame_id_ = eqm5_camera::frame_id(cam_idx);
   }
 
 protected:
-  void fill(sensor_msgs::msg::Image & msg, struct timespec st_time,
-    const unsigned char * data, int data_len) const override
+  void fill_metadata(sensor_msgs::msg::Image & msg, struct timespec st_time) const override
   {
-    st_time = apply_stamp_offset(st_time, offset_ns_);
-    msg.header.stamp.sec = st_time.tv_sec;
-    msg.header.stamp.nanosec = st_time.tv_nsec;
-    msg.header.frame_id = frame_id_;
-    msg.height = static_cast<uint32_t>(height_);
-    msg.width = static_cast<uint32_t>(width_);
-    msg.encoding = "rgb8";
-    msg.is_bigendian = false;
-    msg.step = static_cast<uint32_t>(width_) * 3;
-    msg.data.resize(static_cast<size_t>(data_len));
-    std::memcpy(msg.data.data(), data, msg.data.size());
+    populate_raw_image_metadata(msg, st_time, frame_id_, width_, height_);
   }
 
 private:
-  std::string frame_id_;
   int width_ = 0;
   int height_ = 0;
-  long long offset_ns_ = 0;
 };
 
 class AgnocastCompressedPub final : public AgnocastPub<sensor_msgs::msg::CompressedImage>
 {
 public:
-  AgnocastCompressedPub(const std::string & topic, int cam_idx, const PublisherQos & qos,
-    long long stamp_offset_ns)
-  : AgnocastPub<sensor_msgs::msg::CompressedImage>(topic, qos), offset_ns_(stamp_offset_ns)
+  AgnocastCompressedPub(
+    rclcpp::Node::SharedPtr node, const std::string & topic, int cam_idx, int width, int height,
+    const PublisherQos & qos, long long stamp_offset_ns)
+  : AgnocastPub<sensor_msgs::msg::CompressedImage>(
+      node, topic, derived_camera_info_topic(topic, 2), cam_idx, width, height, qos,
+      stamp_offset_ns, "compressed")
   {
-    frame_id_ = eqm5_camera::frame_id(cam_idx);
   }
 
 protected:
-  void fill(sensor_msgs::msg::CompressedImage & msg, struct timespec st_time,
-    const unsigned char * data, int data_len) const override
+  void fill_metadata(
+    sensor_msgs::msg::CompressedImage & msg, struct timespec st_time) const override
   {
-    st_time = apply_stamp_offset(st_time, offset_ns_);
-    msg.header.stamp.sec = st_time.tv_sec;
-    msg.header.stamp.nanosec = st_time.tv_nsec;
-    msg.header.frame_id = frame_id_;
-    msg.format = "jpeg";
-    msg.data.resize(static_cast<size_t>(data_len));
-    std::memcpy(msg.data.data(), data, msg.data.size());
+    populate_compressed_image_metadata(msg, st_time, frame_id_);
   }
-
-private:
-  std::string frame_id_;
-  long long offset_ns_ = 0;
 };
 
 }  // namespace agno_detail
+}  // namespace eqm5_camera
 #endif  // EQM5_AGNOCAST_ENABLED
 
 namespace eqm5_camera
 {
 
-/// 本节点是否走 agnocast：编译门控开 且 运行环境 ENABLE_AGNOCAST=1
+/// 本节点是否走 agnocast：编译门开 且 运行环境 ENABLE_AGNOCAST=1
 inline bool agnocast_runtime_enabled()
 {
 #if defined(EQM5_AGNOCAST_ENABLED)
@@ -148,7 +159,7 @@ inline std::shared_ptr<IImagePub> make_raw_publisher(
 #if defined(EQM5_AGNOCAST_ENABLED)
   if (agnocast_runtime_enabled()) {
     return std::make_shared<agno_detail::AgnocastRawPub>(
-      topic, cam_idx, width, height, qos, stamp_offset_ns);
+      node, topic, cam_idx, width, height, qos, stamp_offset_ns);
   }
 #endif
   return std::make_shared<RawImagePublisher>(node, topic, cam_idx, width, height, qos,
@@ -163,7 +174,7 @@ inline std::shared_ptr<IImagePub> make_compressed_publisher(
 #if defined(EQM5_AGNOCAST_ENABLED)
   if (agnocast_runtime_enabled()) {
     return std::make_shared<agno_detail::AgnocastCompressedPub>(
-      topic, cam_idx, qos, stamp_offset_ns);
+      node, topic, cam_idx, width, height, qos, stamp_offset_ns);
   }
 #endif
   return std::make_shared<CompressedImagePublisher>(node, topic, cam_idx, width, height, qos,

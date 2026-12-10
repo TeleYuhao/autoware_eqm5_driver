@@ -92,6 +92,7 @@ CV4l2Cam::CV4l2Cam(int dwPipeId, int dwVideoIndex, int dwWidth, int dwHeight, in
         m_pUserData = nullptr;
         m_Cb = nullptr;
         m_nFirstCapture = true;
+        m_bSkipCpuMap = false;
         m_dwFrameCnt = 0;
         m_llSkippedFrameNum = 0;
         m_lNsecOffset = 0;
@@ -180,6 +181,11 @@ void CV4l2Cam::SetDataCallback(PV4L2_DATACALLBACK cb, void *pUserData)
         m_Cb = cb;
 }
 
+void CV4l2Cam::SetSkipCpuMap(bool skip)
+{
+        m_bSkipCpuMap = skip;
+}
+
 int CV4l2Cam::ClearBuffer()
 {
         return clearBuffer();
@@ -190,6 +196,7 @@ int CV4l2Cam::grabImg()
         int bRet = false;
         unsigned char *srcData = NULL;
         int srcDatalen = 0;
+        int dmaBufFd = -1;
         int retsel = 0;
 
         struct timeval t1, t2;
@@ -283,14 +290,18 @@ int CV4l2Cam::grabImg()
                         debug_err("xioctl VIDIOC_DQBUF failed,dev=%s,error:%d:%s\n", m_strDevName.c_str(), errno, strerror(errno));
                         return -1;
                 }
-                if (-1 == NvBufSurfaceFromFd(m_pNvbuff[buf.index].dmabuff_fd,
-                        (void**)(&m_pSurf)))
-                    debug_err("Cannot get NvBufSurface from fd");
-                /* Cache sync for VIC operation since the data is from CPU */
-                if (-1 == NvBufSurfaceSyncForDevice(m_pSurf, 0, 0))
-                        debug_err("Cannot sync output buffer");
-                srcData = (unsigned char *)m_pSurf->surfaceList[0].mappedAddr.addr[0];
-                srcDatalen = m_pSurf->surfaceList[0].dataSize;
+                dmaBufFd = m_pNvbuff[buf.index].dmabuff_fd;
+                if (!m_bSkipCpuMap)
+                {
+                        if (-1 == NvBufSurfaceFromFd(m_pNvbuff[buf.index].dmabuff_fd,
+                                (void**)(&m_pSurf)))
+                            debug_err("Cannot get NvBufSurface from fd");
+                        /* Cache sync for VIC operation since the data is from CPU */
+                        if (-1 == NvBufSurfaceSyncForDevice(m_pSurf, 0, 0))
+                                debug_err("Cannot sync output buffer");
+                        srcData = (unsigned char *)m_pSurf->surfaceList[0].mappedAddr.addr[0];
+                        srcDatalen = m_pSurf->surfaceList[0].dataSize;
+                }
                 break;
 #endif
         default:
@@ -314,7 +325,7 @@ int CV4l2Cam::grabImg()
                 rtcpuToRealtime(buf.timestamp, &ft);
                 if (m_Cb)
                 {
-                        m_Cb(m_nChan, ft, m_dwWidth, m_dwHeight, srcData, srcDatalen, m_pUserData);
+                        m_Cb(m_nChan, ft, m_dwWidth, m_dwHeight, srcData, srcDatalen, dmaBufFd, m_pUserData);
                 }
         }
         // 将buf重新入队
@@ -667,9 +678,16 @@ bool CV4l2Cam::initDma()
         /* TODO: add multi-planar support
            Currently only supports YUV422 interlaced single-planar */
 
-        if (-1 == NvBufSurfaceMap (pSurf, 0, 0, NVBUF_MAP_READ_WRITE))
-        debug_err("Failed to map buffer");
-        m_pNvbuff[index].start = (unsigned char *)pSurf->surfaceList[0].mappedAddr.addr[0];
+        if (!m_bSkipCpuMap)
+        {
+            if (-1 == NvBufSurfaceMap (pSurf, 0, 0, NVBUF_MAP_READ_WRITE))
+                debug_err("Failed to map buffer");
+            m_pNvbuff[index].start = (unsigned char *)pSurf->surfaceList[0].mappedAddr.addr[0];
+        }
+        else
+        {
+            m_pNvbuff[index].start = NULL;
+        }
         m_pNvbuff[index].size = pSurf->surfaceList[0].dataSize;
         
     }

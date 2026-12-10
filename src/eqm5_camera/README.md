@@ -82,17 +82,19 @@ ros2 launch eqm5_camera camera.launch.py format:=raw      # raw rgb8 直喂
   自带的 `/usr/lib` 拷贝逻辑，互不影响。
 - 节点启动有设备权限预检：`/dev/video*` 不可写会打印 setup_env.sh 指引。
 
-## RT 调度护航（2026-11-11 实车根治）
+## RT 调度护航（2026-11-11 实车根治，2026-11-13 归因勘误）
 
-TZTEK `libgeccam` 内部 20+ 线程写死 `SCHED_RR 90` 独占实时调度，普通进程
-（rear 雷达 4.2Hz / concat 1.4Hz / 负载 62-85 而 idle 仍 21%）被饿成突发式
-成批调度。处置（`cb8cba2`）：
+旧版主线程设 `SCHED_RR 90` 后由 POSIX 默认 `PTHREAD_INHERIT_SCHED` 将实时策略
+遗传给 `libgeccam` 创建的 20+ 个工作线程（静态符号审计证实 `libgeccam` 本身
+不自建 RT 线程），曾导致普通进程（rear 雷达 4.2Hz / concat 1.4Hz / 负载 62-85
+而 idle 仍 21%）被饿成突发式成批调度。处置（`cb8cba2`）：
 
 - **自家线程去 RT**：节点线程默认 `SCHED_OTHER`；env
   `EQM5_CAMERA_RT_PRIO=1..99` 可恢复旧版 RT 优先级（如 `=90`）
-- **`scripts/rt_demote_watchdog.sh` 守卫**：每 2s 扫描 SDK 进程内残余
-  RR/FIFO 线程并降级为 `SCHED_OTHER`；`camera.launch.py` **默认拉起**该
-  守卫，设了 `EQM5_CAMERA_RT_PRIO` 时自动退避（尊重显式 RT 选择）
+- **`scripts/rt_demote_watchdog.sh` RT 兜底守卫**：每 2s 扫描相机进程内残余
+  `SCHED_RR`/`SCHED_FIFO` 线程并降级为 `SCHED_OTHER`，防范旧二进制或外部环境
+  导致的实时调度继承饿死；`camera.launch.py` **默认拉起**该守卫，设了
+  `EQM5_CAMERA_RT_PRIO` 时自动退避（尊重显式 RT 选择）
 - 全开形态实车验证：RR 线程 = 0，7 路相机满帧 9.7~9.9 Hz，雷达恢复
   8.3~9.1 Hz 平滑到达
 

@@ -35,7 +35,6 @@ bool CMgrCameraRaw::Init()
     m_pool[i].yuv.resize(static_cast<size_t>(m_dwWidth) * m_dwHeight * 3 / 2);
     m_qFree.push_back(i);
   }
-  m_pRgb.resize(static_cast<size_t>(m_dwWidth) * m_dwHeight * 3);
 
   m_bRun = true;
   m_thread = std::thread(&CMgrCameraRaw::PubRoutine, this);
@@ -66,10 +65,11 @@ bool CMgrCameraRaw::Release()
  */
 bool CMgrCameraRaw::Save(
   int n_chan, struct timespec st_time, int n_width, int n_height,
-  unsigned char * p_data, int n_datalen)
+  unsigned char * p_data, int n_datalen, int dmabuff_fd)
 {
   (void)n_chan;
   (void)n_datalen;
+  (void)dmabuff_fd;
   if (p_data == nullptr) {
     return false;
   }
@@ -132,16 +132,20 @@ void CMgrCameraRaw::PubRoutine()
     }
 
     RawSlot & slot = m_pool[idx];
-    // I420→rgb8（libyuv I420ToRAW 输出内存序 R,G,B），重转换在发布线程完成
-    libyuv::I420ToRAW(
-      slot.yuv.data(), m_dwWidth,                               // Y
-      slot.yuv.data() + m_dwWidth * m_dwHeight, m_dwWidth / 2,  // U
-      slot.yuv.data() + 5 * m_dwWidth * m_dwHeight / 4, m_dwWidth / 2,  // V
-      m_pRgb.data(), 3 * m_dwWidth,                             // rgb8 输出
-      m_dwWidth, m_dwHeight);
-
     if (m_pPublisher) {
-      m_pPublisher->Publisher(slot.ts, m_pRgb.data(), static_cast<int>(m_pRgb.size()));
+      const std::size_t rgb_bytes = static_cast<std::size_t>(m_dwWidth) * m_dwHeight * 3;
+      m_pPublisher->PublishDirect(
+        slot.ts, rgb_bytes,
+        [this, &slot, rgb_bytes](unsigned char * dst, std::size_t) -> int {
+          // I420→rgb8（libyuv I420ToRAW 输出内存序 R,G,B），直写发布器最终消息缓冲
+          libyuv::I420ToRAW(
+            slot.yuv.data(), m_dwWidth,                                     // Y
+            slot.yuv.data() + m_dwWidth * m_dwHeight, m_dwWidth / 2,        // U
+            slot.yuv.data() + 5 * m_dwWidth * m_dwHeight / 4, m_dwWidth / 2,  // V
+            dst, 3 * m_dwWidth,                                             // rgb8 输出
+            m_dwWidth, m_dwHeight);
+          return static_cast<int>(rgb_bytes);
+        });
     }
 
     {

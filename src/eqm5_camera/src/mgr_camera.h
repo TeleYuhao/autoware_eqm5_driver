@@ -35,10 +35,10 @@ public:
   bool Init();   // 创建/初始化采集与发布句柄
   void Start();  // 开始采集（发布随之启动）
 
-  /* 相机接收图像回调：这里可以拿到数据，进而去处理，比如编码，或者直接发布 */
+  /* 相机接收图像回调：透传 CPU 指针与 DMA-BUF fd（非 DMA 或未启用硬件路径时为 -1） */
   static void callbackImage(
     int n_chan, struct timespec st_time, int n_width, int n_height,
-    unsigned char * p_data, int n_datalen, void * p_user_data);
+    unsigned char * p_data, int n_datalen, int n_dmabuff_fd, void * p_user_data);
 
 private:
   bool creatHandle();   // 创建采集与发布句柄

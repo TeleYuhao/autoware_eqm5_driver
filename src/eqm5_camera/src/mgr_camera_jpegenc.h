@@ -40,11 +40,11 @@ public:
   /*
    * 采集回调线程调用：限流后 YUY2→I420 转换入帧池即返回（有界）。
    * 送编码由编码线程异步完成。dw_fps_cap <= 0 不限流；被限流丢弃的帧
-   * 不做转换与编码（省 CPU）。
+   * 不做转换与编码（省 CPU）。预留 dmabuff_fd 供后续 NVJPG 直编路径使用。
    */
   bool Save(
     int n_chan, struct timespec st_time, int n_width, int n_height,
-    unsigned char * p_data, int n_datalen);
+    unsigned char * p_data, int n_datalen, int dmabuff_fd = -1);
 
   friend void CALLBACK JpegEncCallBack(unsigned char * data, int datalen, void * userdata);
 
