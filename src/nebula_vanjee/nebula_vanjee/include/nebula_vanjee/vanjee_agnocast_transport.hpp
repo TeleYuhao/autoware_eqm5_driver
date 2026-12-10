@@ -14,11 +14,12 @@
  *           create_publisher 内部判定（本文件不重复读 env，运行时切换免费获得）
  *   门控关/环境未设 → 恒走 DDS，行为与历史逐位一致
  *
- * 为什么是 publish_from 组合式接口而非 allocate/publish 分离：agnocast loaned
+ * 为什么是 publish_direct 回调就地填充接口而非 allocate/publish 分离：agnocast loaned
  * 消息的智能指针（agnocast::UniquePtr，删除器释放回 shm 池）不能转换成
  * std::unique_ptr（release() 会丢删除器破坏池），消息生命周期必须留在发布器
- * 实现内部。代价：DDS 路径多一次 unique_ptr 间接（rclcpp publish(unique_ptr)
- * 同样是零拷贝 intra 路径，无损）。
+ * 实现内部。调用方通过回调直接向目标消息填充元数据和字节区，DDS 路径仅分配一次
+ * std::unique_ptr<PointCloud2> 并零拷贝移动发布，agnocast 路径直接在 shm loaned
+ * 消息上就地写入，彻底消除先构造中间 PointCloud2 再整云拷贝的双重内存带宽开销。
  *
  * ⚠ agnocast 路径的消息填充禁止 move 赋值 data/fields——shm loaned 消息的
  *   vector 字段 move 会移交 CPU 堆指针，订阅端读到堆外地址。统一
@@ -29,6 +30,7 @@
  */
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -47,6 +49,8 @@ namespace nebula::ros
 class PointCloudPublisher
 {
 public:
+  using FillFn = std::function<void(sensor_msgs::msg::PointCloud2 &)>;
+
   virtual ~PointCloudPublisher() = default;
   virtual uint32_t get_subscription_count() const = 0;
   virtual uint32_t get_intra_process_subscription_count() const = 0;
@@ -55,8 +59,13 @@ public:
   {
     return get_subscription_count() > 0 || get_intra_process_subscription_count() > 0;
   }
-  /// 用源消息发布：agnocast=shm loaned 就地填充 / DDS=堆构造直发
-  virtual void publish_from(const sensor_msgs::msg::PointCloud2 & src) = 0;
+  /// 直接向发布器分配/借用的目标消息就地填充并移动发布（单次分配、零整云拷贝）
+  virtual bool publish_direct(const FillFn & fill_fn) = 0;
+  /// 兼容接口：将已有消息复制到目标载体并发布
+  bool publish_from(const sensor_msgs::msg::PointCloud2 & src)
+  {
+    return publish_direct([&src](sensor_msgs::msg::PointCloud2 & dst) { fill(dst, src); });
+  }
 
 protected:
   /// 用源消息填充目标（含 data 大数组的 resize+memcpy，禁 move 语义，见头注释）
@@ -99,10 +108,15 @@ public:
     return static_cast<uint32_t>(pub_->get_intra_process_subscription_count());
   }
 
-  void publish_from(const sensor_msgs::msg::PointCloud2 & src) override
+  bool publish_direct(const FillFn & fill_fn) override
   {
-    auto msg = std::make_unique<sensor_msgs::msg::PointCloud2>(src);
+    if (!fill_fn) {
+      return false;
+    }
+    auto msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+    fill_fn(*msg);
     pub_->publish(std::move(msg));
+    return true;
   }
 
 private:
@@ -127,11 +141,18 @@ public:
   uint32_t get_subscription_count() const override { return pub_->get_subscription_count(); }
   uint32_t get_intra_process_subscription_count() const override { return 0u; }
 
-  void publish_from(const sensor_msgs::msg::PointCloud2 & src) override
+  bool publish_direct(const FillFn & fill_fn) override
   {
+    if (!fill_fn) {
+      return false;
+    }
     auto msg = pub_->allocate_output_message_unique();  // shm loaned，就地填充
-    fill(*msg, src);
+    if (!msg) {
+      return false;
+    }
+    fill_fn(*msg);
     pub_->publish(std::move(msg));
+    return true;
   }
 
 private:

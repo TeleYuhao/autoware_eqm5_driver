@@ -24,6 +24,7 @@
 #include <nebula_core_common/util/expected.hpp>
 #include <nebula_core_ros/diagnostics/liveness_monitor.hpp>
 #include <nebula_core_ros/diagnostics/rate_bound_status.hpp>
+#include <nebula_core_ros/point_cloud_conversions.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <nebula_msgs/msg/nebula_packet.hpp>
@@ -35,6 +36,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -43,6 +45,41 @@
 
 namespace nebula::ros
 {
+
+/// @brief 将点云元数据、字段描述与点字节直接写入目标 PointCloud2（零中间整云拷贝，兼容 Agnocast SHM 借用消息）
+template <typename PointT>
+inline void fill_point_cloud2(
+  sensor_msgs::msg::PointCloud2 & msg, const drivers::PointCloud<PointT> & cloud,
+  const rclcpp::Time & stamp, const std::string & frame_id)
+{
+  msg.header.stamp = stamp;
+  msg.header.frame_id = frame_id;
+  msg.height = 1;
+  msg.width = static_cast<uint32_t>(cloud.size());
+
+  const auto point_fields = PointT::fields();
+  msg.fields.clear();
+  msg.fields.reserve(point_fields.size());
+  for (const auto & field : point_fields) {
+    sensor_msgs::msg::PointField ros_field;
+    ros_field.name = field.name;
+    ros_field.offset = field.offset;
+    ros_field.datatype = detail::to_ros_datatype(field.datatype);
+    ros_field.count = field.count;
+    msg.fields.push_back(std::move(ros_field));
+  }
+
+  msg.point_step = static_cast<uint32_t>(sizeof(PointT));
+  msg.row_step = msg.point_step * msg.width;
+  msg.is_bigendian = false;
+  msg.is_dense = true;
+
+  const size_t data_size = cloud.size() * sizeof(PointT);
+  msg.data.resize(data_size);
+  if (data_size > 0) {
+    std::memcpy(msg.data.data(), cloud.data(), data_size);
+  }
+}
 
 struct ConfigError
 {
