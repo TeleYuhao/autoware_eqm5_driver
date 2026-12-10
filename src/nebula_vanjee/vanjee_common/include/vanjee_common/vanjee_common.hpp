@@ -72,6 +72,10 @@ struct VanjeeSensorConfiguration : public LidarConfigurationBase
   /// 丢包（内核 receive buffer errors 实测 461 包/s），解码丢帧 → concat 四源
   /// 凑不齐掉帧；8MB(≈5700包) 容纳 11 帧簇（2026-11-10 实车调优）
   uint32_t udp_socket_receive_buffer_size_bytes{8'000'000};
+  /// UDP 轮询超时间隔（ms）：过短导致无包空转唤醒，过长放大停机等待上界
+  int32_t polling_interval_ms{50};
+  /// 是否采集接收/解码高精度调试耗时（仅在 publish.debug 为真时开启）
+  bool enable_debug_timing{false};
   /// Azimuth window filter [deg], defaults to the full circle (no filtering).
   double azimuth_min_deg{0.0};
   double azimuth_max_deg{360.0};

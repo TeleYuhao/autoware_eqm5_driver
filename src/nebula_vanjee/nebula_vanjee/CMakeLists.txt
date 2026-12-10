@@ -142,6 +142,36 @@ if(BUILD_TESTING)
     test_vanjee_decoder_750
     PRIVATE VANJEE_DECODERS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../vanjee_decoders"
             NEBULA_VANJEE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+  ament_add_gtest(test_vanjee_hw_interface tests/test_vanjee_hw_interface.cpp)
+  target_link_libraries(
+    test_vanjee_hw_interface
+    vanjee_hw_interfaces::vanjee_hw_interfaces
+    vanjee_decoders::vanjee_decoders
+    vanjee_common::vanjee_common)
+  target_compile_definitions(
+    test_vanjee_hw_interface
+    PRIVATE VANJEE_DECODERS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../vanjee_decoders"
+            NEBULA_VANJEE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+  if(VANJEE_BUILD_FULL_WRAPPER)
+    ament_add_gtest(test_vanjee_ros_wrapper tests/test_vanjee_ros_wrapper.cpp)
+    target_link_libraries(
+      test_vanjee_ros_wrapper
+      vanjee_ros_wrapper
+      vanjee_hw_interfaces::vanjee_hw_interfaces
+      vanjee_decoders::vanjee_decoders
+      vanjee_common::vanjee_common)
+    ament_target_dependencies(
+      test_vanjee_ros_wrapper
+      rclcpp
+      nebula_msgs
+      sensor_msgs)
+    target_compile_definitions(
+      test_vanjee_ros_wrapper
+      PRIVATE VANJEE_DECODERS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../vanjee_decoders"
+              NEBULA_VANJEE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  endif()
 endif()
 
 ament_package()

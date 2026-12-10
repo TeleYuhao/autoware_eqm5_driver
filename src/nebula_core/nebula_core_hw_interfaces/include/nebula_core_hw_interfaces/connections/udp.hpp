@@ -53,6 +53,8 @@ class UdpSocket
   struct SocketConfig
   {
     int32_t polling_interval_ms{10};
+    /// 是否采集每包高精度接收耗时（关闭调试话题时可禁用以消除 steady_clock 系统调用）
+    bool enable_perf_counters{true};
 
     size_t buffer_size{1500};
     Endpoint host{};
@@ -221,6 +223,13 @@ public:
       return std::move(*this);
     }
 
+    /// 控制接收线程是否采集 steady_clock 耗时指标（默认开启保持兼容）
+    Builder && enable_perf_counters(bool enabled)
+    {
+      config_.enable_perf_counters = enabled;
+      return std::move(*this);
+    }
+
     /**
      * @brief Bind the socket to host IP and port given in `init()`. If `join_multicast_group()` was
      * called before this function, the socket will be bound to `group_ip` instead. At least
@@ -289,13 +298,20 @@ public:
 
   bool is_subscribed() { return running_; }
 
+  /// 仅置位停止标志而不阻塞等待线程退出，用于多路套接字并行停机
+  UdpSocket & request_unsubscribe() noexcept
+  {
+    running_ = false;
+    return *this;
+  }
+
   /**
    * @brief Gracefully stops the active receiver thread (if any) but keeps the socket alive. The
    * same socket can later be subscribed again.
    */
   UdpSocket & unsubscribe()
   {
-    running_ = false;
+    request_unsubscribe();
     if (receive_thread_.joinable()) {
       receive_thread_.join();
     }
@@ -348,12 +364,17 @@ private:
       while (running_) {
         auto data_available = is_socket_ready(sock_fd_.get(), config_.polling_interval_ms);
 
-        auto t_start = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point t_start{};
+        if (config_.enable_perf_counters) {
+          t_start = std::chrono::steady_clock::now();
+        }
         if (!data_available.has_value()) throw SocketError(data_available.error());
         if (!data_available.value()) {
-          current_packet_perf_counters.n_woken_without_data++;
-          current_packet_perf_counters.receive_duration_ns +=
-            (std::chrono::steady_clock::now() - t_start).count();
+          if (config_.enable_perf_counters) {
+            current_packet_perf_counters.n_woken_without_data++;
+            current_packet_perf_counters.receive_duration_ns +=
+              (std::chrono::steady_clock::now() - t_start).count();
+          }
           continue;
         }
 
@@ -371,9 +392,11 @@ private:
         auto untruncated_packet_length = static_cast<size_t>(recv_result);
 
         if (!is_accepted_sender(msg_header.sender_addr)) {
-          current_packet_perf_counters.n_woken_by_wrong_sender++;
-          current_packet_perf_counters.receive_duration_ns +=
-            (std::chrono::steady_clock::now() - t_start).count();
+          if (config_.enable_perf_counters) {
+            current_packet_perf_counters.n_woken_by_wrong_sender++;
+            current_packet_perf_counters.receive_duration_ns +=
+              (std::chrono::steady_clock::now() - t_start).count();
+          }
           continue;
         }
 
@@ -385,11 +408,13 @@ private:
         auto valids = std::min(config_.buffer_size, untruncated_packet_length);
         buffer.resize(valids);
 
-        current_packet_perf_counters.receive_duration_ns +=
-          (std::chrono::steady_clock::now() - t_start).count();
+        if (config_.enable_perf_counters) {
+          current_packet_perf_counters.receive_duration_ns +=
+            (std::chrono::steady_clock::now() - t_start).count();
 
-        metadata.packet_perf_counters = current_packet_perf_counters;
-        current_packet_perf_counters = {};
+          metadata.packet_perf_counters = current_packet_perf_counters;
+          current_packet_perf_counters = {};
+        }
 
         callback_(buffer, metadata);
       }

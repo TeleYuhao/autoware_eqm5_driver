@@ -17,7 +17,8 @@
       # send_difop (vendor `lidar_msop_port`, default 3333 on factory units).
       sensor_difop_port: 3333
       send_difop: false
-      udp_socket_receive_buffer_size_bytes: 1000000
+      udp_socket_receive_buffer_size_bytes: 8000000
+      polling_interval_ms: 50
 
     decoder:
       min_range: 0.5
