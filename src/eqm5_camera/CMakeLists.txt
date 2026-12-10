@@ -39,10 +39,7 @@ endif()
 option(EQM5_AGNOCAST "编译 agnocast 发布路径（需车端 autoware_agnocast_wrapper）" ${EQM5_AGNOCAST_DEFAULT})
 if(EQM5_AGNOCAST)
   find_package(autoware_agnocast_wrapper REQUIRED)
-  # wrapper 的 setup CMake 函数：接入 agnocast 依赖并定义门控宏
-#   USE_AGNOCAST_ENABLED（本仓对应 EQM5_AGNOCAST_ENABLED，见 agnocast_transport.hpp）
-  autoware_agnocast_wrapper_setup()
-  message(STATUS "eqm5_camera: agnocast 发布路径已编译（运行期 ENABLE_AGNOCAST=1 启用）")
+  find_package(agnocastlib REQUIRED)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -126,14 +123,32 @@ target_link_libraries(tztek_camera_component
 ament_target_dependencies(tztek_camera_component
   rclcpp rclcpp_components sensor_msgs ament_index_cpp)
 if(EQM5_AGNOCAST)
-  target_compile_definitions(tztek_camera_component PRIVATE EQM5_AGNOCAST_ENABLED=1)
+  target_include_directories(tztek_camera_component SYSTEM PRIVATE
+    ${autoware_agnocast_wrapper_INCLUDE_DIRS}
+    ${agnocastlib_INCLUDE_DIRS})
+  target_link_libraries(tztek_camera_component
+    ${agnocastlib_LIBRARIES} autoware_agnocast_wrapper agnocast)
+  target_link_directories(tztek_camera_component PRIVATE
+    ${autoware_agnocast_wrapper_DIR}/../../../lib
+    ${agnocastlib_DIR}/../../../lib)
+  target_compile_definitions(tztek_camera_component PRIVATE
+    EQM5_AGNOCAST_ENABLED=1 USE_AGNOCAST_ENABLED)
+  message(STATUS "eqm5_camera: agnocast 发布路径已编译（运行期 ENABLE_AGNOCAST=1 启用）")
 endif()
 
 # 组件注册：兼容独立容器或后续按需迁入 Agnocast 容器（严禁与下游 pointcloud_container 混装）
-rclcpp_components_register_node(tztek_camera_component
-  PLUGIN "eqm5_camera::TztekCameraNode"
-  EXECUTABLE tztek_camera_component_node
-)
+if(EQM5_AGNOCAST)
+  set(ENV{ENABLE_AGNOCAST} "1")
+  autoware_agnocast_wrapper_register_node(tztek_camera_component
+    PLUGIN "eqm5_camera::TztekCameraNode"
+    EXECUTABLE tztek_camera_component_node)
+  unset(ENV{ENABLE_AGNOCAST})
+else()
+  rclcpp_components_register_node(tztek_camera_component
+    PLUGIN "eqm5_camera::TztekCameraNode"
+    EXECUTABLE tztek_camera_component_node
+  )
+endif()
 
 # 保留独立可执行入口（带 SDK stdout 重定向与启动期硬件初始化退出码检查）
 add_executable(tztek_camera_node
