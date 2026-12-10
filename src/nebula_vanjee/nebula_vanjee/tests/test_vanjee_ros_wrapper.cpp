@@ -15,6 +15,7 @@
 // VanjeeRosWrapper 参数解析、多实例并行停机与真实 MSOP 夹具回归集成测试。
 
 #include "nebula_vanjee/vanjee_ros_wrapper.hpp"
+#include "nebula_vanjee/vanjee_wrapper_utils.hpp"
 #include "packet_builder.hpp"
 #include "real_msop_fixture.hpp"
 
@@ -1171,6 +1172,96 @@ TEST(VanjeeRosWrapperTest, DirectFillLoopbackWrapperMatchesReferenceAndGatesZero
     std::lock_guard lock(mtx);
     ASSERT_EQ(received_clouds.size(), 1u);
     expect_pointcloud2_exact_eq(*received_clouds.front(), expected_msg);
+  }
+
+  ctx->shutdown("test done");
+}
+
+TEST(VanjeeRosWrapperTest, SharedWrapperUtilsValidatePollingAndGateAndSubscribers)
+{
+  // 1) validate_polling_interval_ms 边界校验
+  EXPECT_FALSE(validate_polling_interval_ms(0).has_value());
+  EXPECT_FALSE(validate_polling_interval_ms(-10).has_value());
+  EXPECT_FALSE(
+    validate_polling_interval_ms(static_cast<int64_t>(std::numeric_limits<int32_t>::max()) + 1)
+      .has_value());
+  const auto valid_1 = validate_polling_interval_ms(1);
+  ASSERT_TRUE(valid_1.has_value());
+  EXPECT_EQ(valid_1.value(), 1);
+  const auto valid_max = validate_polling_interval_ms(std::numeric_limits<int32_t>::max());
+  ASSERT_TRUE(valid_max.has_value());
+  EXPECT_EQ(valid_max.value(), std::numeric_limits<int32_t>::max());
+
+  // 2) has_ros_subscribers 空指针/零订阅/进程内订阅
+  auto ctx = std::make_shared<rclcpp::Context>();
+  ctx->init(0, nullptr);
+
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr null_pub;
+  EXPECT_FALSE(has_ros_subscribers(null_pub));
+
+  rclcpp::NodeOptions opts;
+  opts.context(ctx).use_intra_process_comms(true);
+  auto pub_node = std::make_shared<rclcpp::Node>("utils_pub_node", opts);
+  auto pub = pub_node->create_publisher<sensor_msgs::msg::PointCloud2>(
+    "utils_gate_topic", rclcpp::SensorDataQoS());
+  EXPECT_FALSE(has_ros_subscribers(pub));
+
+  auto sub_node = std::make_shared<rclcpp::Node>("utils_sub_node", opts);
+  auto sub = sub_node->create_subscription<sensor_msgs::msg::PointCloud2>(
+    "utils_gate_topic", rclcpp::SensorDataQoS(),
+    [](sensor_msgs::msg::PointCloud2::UniquePtr) {});
+  EXPECT_TRUE(has_ros_subscribers(pub));
+  (void)sub;
+
+  // 3) check_vanjee_stamp_scale_gate：use_sensor_time=false 不告警；true 且 |delta|>5s 时触发并节流
+  std::mutex mtx;
+  std::vector<rcl_interfaces::msg::Log> logs;
+  auto log_sub = sub_node->create_subscription<rcl_interfaces::msg::Log>(
+    "/rosout", 100, [&](rcl_interfaces::msg::Log::SharedPtr msg) {
+      std::lock_guard lock(mtx);
+      logs.push_back(*msg);
+    });
+  (void)log_sub;
+
+  rclcpp::ExecutorOptions exec_opts;
+  exec_opts.context = ctx;
+  rclcpp::executors::SingleThreadedExecutor exec(exec_opts);
+  exec.add_node(pub_node);
+  exec.add_node(sub_node);
+
+  int64_t last_log_ns = 0;
+  // 关闭 use_sensor_time 时即使偏差 37s 也不告警
+  check_vanjee_stamp_scale_gate(
+    false, 1'000'000'000ULL, 38'000'000'000ULL, true, 0.0, "test_lidar",
+    pub_node->get_logger(), *pub_node->get_clock(), last_log_ns);
+  EXPECT_EQ(last_log_ns, 0);
+
+  // 开启 use_sensor_time 且偏差 <= 5s 不告警
+  check_vanjee_stamp_scale_gate(
+    true, 10'000'000'000ULL, 14'000'000'000ULL, true, 0.0, "test_lidar",
+    pub_node->get_logger(), *pub_node->get_clock(), last_log_ns);
+  EXPECT_EQ(last_log_ns, 0);
+
+  // 开启 use_sensor_time 且偏差 > 5s 触发 ERROR 并记录节流时间戳
+  check_vanjee_stamp_scale_gate(
+    true, 10'000'000'000ULL, 47'000'000'000ULL, true, 0.0, "test_lidar",
+    pub_node->get_logger(), *pub_node->get_clock(), last_log_ns);
+  EXPECT_NE(last_log_ns, 0);
+
+  for (int i = 0; i < 10; ++i) {
+    exec.spin_some();
+    std::this_thread::sleep_for(2ms);
+  }
+  {
+    std::lock_guard lock(mtx);
+    bool saw_gate = false;
+    for (const auto & l : logs) {
+      if (l.level == rcl_interfaces::msg::Log::ERROR &&
+          l.msg.find("Vanjee time scale gate") != std::string::npos) {
+        saw_gate = true;
+      }
+    }
+    EXPECT_TRUE(saw_gate);
   }
 
   ctx->shutdown("test done");

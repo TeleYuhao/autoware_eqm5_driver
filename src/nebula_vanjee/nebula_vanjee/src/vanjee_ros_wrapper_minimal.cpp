@@ -24,6 +24,8 @@
 // 解码内核（vanjee_decoders / vanjee_hw_interfaces）与完整版完全相同，
 // 输出点云逐位一致（已由单元测试覆盖）。
 
+#include "nebula_vanjee/vanjee_wrapper_utils.hpp"
+
 #include <vanjee_common/vanjee_common.hpp>
 
 #include <nebula_core_common/point_cloud.hpp>
@@ -32,20 +34,16 @@
 #include <vanjee_decoders/vanjee_driver.hpp>
 #include <vanjee_hw_interfaces/vanjee_hw_interface.hpp>
 
-#include <ament_index_cpp/get_package_share_directory.hpp>
 #include <nebula_msgs/msg/nebula_packet.hpp>
 #include <nebula_msgs/msg/nebula_packets.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
-#include <sensor_msgs/msg/point_field.hpp>
 
-#include <array>
 #include <chrono>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -53,115 +51,6 @@
 
 namespace nebula::ros
 {
-
-namespace
-{
-/// Expand `$(find-pkg-share <pkg>)` so the shipped config yaml works from
-/// every entry point (ros2 run does not evaluate launch substitutions).
-std::string expand_pkg_share(const std::string & path)
-{
-  const std::string marker = "$(find-pkg-share ";
-  const auto start = path.find(marker);
-  if (start == std::string::npos) {
-    return path;
-  }
-  const auto end = path.find(')', start);
-  if (end == std::string::npos) {
-    return path;
-  }
-  const auto package = path.substr(start + marker.size(), end - start - marker.size());
-  try {
-    return path.substr(0, start) +
-           ament_index_cpp::get_package_share_directory(package) + path.substr(end + 1);
-  } catch (const std::exception &) {
-    return path;
-  }
-}
-
-uint64_t current_system_time_ns()
-{
-  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                 std::chrono::system_clock::now().time_since_epoch())
-                                 .count());
-}
-
-/// 厂家兼容 XYZIRT 布局（与完整版/厂家 SDK 一致）
-struct alignas(8) PointXYZIRT
-{
-  float x;
-  float y;
-  float z;
-  float intensity;
-  uint16_t ring;
-  uint16_t padding_;
-  double timestamp;
-
-  using NebulaPointField = drivers::PointField;
-
-  static std::array<NebulaPointField, 6> fields()
-  {
-    using DT = NebulaPointField::DataType;
-    return {
-      {{"x", offsetof(PointXYZIRT, x), DT::Float32, 1},
-       {"y", offsetof(PointXYZIRT, y), DT::Float32, 1},
-       {"z", offsetof(PointXYZIRT, z), DT::Float32, 1},
-       {"intensity", offsetof(PointXYZIRT, intensity), DT::Float32, 1},
-       {"ring", offsetof(PointXYZIRT, ring), DT::UInt16, 1},
-       {"timestamp", offsetof(PointXYZIRT, timestamp), DT::Float64, 1}}};
-  }
-};
-
-sensor_msgs::msg::PointField to_ros_field(const drivers::PointField & field)
-{
-  sensor_msgs::msg::PointField ros_field;
-  using DT = drivers::PointField::DataType;
-  ros_field.name = field.name;
-  ros_field.offset = field.offset;
-  ros_field.count = field.count;
-  switch (field.datatype) {
-    case DT::Int8:    ros_field.datatype = sensor_msgs::msg::PointField::INT8;    break;
-    case DT::UInt8:   ros_field.datatype = sensor_msgs::msg::PointField::UINT8;   break;
-    case DT::Int16:   ros_field.datatype = sensor_msgs::msg::PointField::INT16;   break;
-    case DT::UInt16:  ros_field.datatype = sensor_msgs::msg::PointField::UINT16;  break;
-    case DT::Int32:   ros_field.datatype = sensor_msgs::msg::PointField::INT32;   break;
-    case DT::UInt32:  ros_field.datatype = sensor_msgs::msg::PointField::UINT32;  break;
-    case DT::Float32: ros_field.datatype = sensor_msgs::msg::PointField::FLOAT32; break;
-    case DT::Float64: ros_field.datatype = sensor_msgs::msg::PointField::FLOAT64; break;
-  }
-  return ros_field;
-}
-
-template <typename PointT>
-sensor_msgs::msg::PointCloud2 to_ros_msg(const drivers::PointCloud<PointT> & cloud)
-{
-  sensor_msgs::msg::PointCloud2 msg;
-  msg.height = 1;
-  msg.width = static_cast<uint32_t>(cloud.size());
-  for (const auto & field : PointT::fields()) {
-    msg.fields.push_back(to_ros_field(field));
-  }
-  msg.point_step = static_cast<uint32_t>(sizeof(PointT));
-  msg.row_step = msg.point_step * msg.width;
-  msg.is_bigendian = false;
-  msg.is_dense = true;
-  const size_t data_size = cloud.size() * sizeof(PointT);
-  msg.data.resize(data_size);
-  if (!cloud.empty()) {
-    std::memcpy(msg.data.data(), cloud.data(), data_size);
-  }
-  return msg;
-}
-
-drivers::ReturnMode parse_return_mode(const std::string & value)
-{
-  if (value == "Dual") return drivers::ReturnMode::DUAL;
-  if (
-    value == "First" || value == "SingleFirst" || value == "SingleLast" ||
-    value == "SingleStrongest")
-    return drivers::ReturnMode::FIRST;
-  return drivers::ReturnMode::UNKNOWN;
-}
-}  // namespace
 
 class VanjeeMinimalNode : public rclcpp::Node
 {
@@ -294,12 +183,11 @@ private:
         cfg.udp_socket_receive_buffer_size_bytes));
     const auto polling_interval_ms = declare_parameter<int64_t>(
       "connection.polling_interval_ms", cfg.polling_interval_ms);
-    if (polling_interval_ms <= 0 || polling_interval_ms > std::numeric_limits<int32_t>::max()) {
-      throw std::runtime_error(
-        "connection.polling_interval_ms 必须在 [1, INT32_MAX] 范围内，实际: " +
-        std::to_string(polling_interval_ms));
+    const auto validated_polling_ms = validate_polling_interval_ms(polling_interval_ms);
+    if (!validated_polling_ms.has_value()) {
+      throw std::runtime_error(validated_polling_ms.error());
     }
-    cfg.polling_interval_ms = static_cast<int32_t>(polling_interval_ms);
+    cfg.polling_interval_ms = validated_polling_ms.value();
 
     const float default_min = cfg.sensor_model == drivers::SensorModel::VANJEE_750 ? 0.01F : 0.5F;
     const float default_max = cfg.sensor_model == drivers::SensorModel::VANJEE_750 ? 30.0F : 260.0F;
@@ -343,7 +231,7 @@ private:
     const uint64_t receive_time_ns =
       metadata.timestamp_ns.has_value() ? *metadata.timestamp_ns : current_system_time_ns();
     last_packet_ns_ = receive_time_ns;
-    if (online_ && online_->packets_pub && online_->packets_pub->get_subscription_count() > 0) {
+    if (online_ && has_ros_subscribers(online_->packets_pub)) {
       if (!online_->current_scan) {
         online_->current_scan = std::make_unique<nebula_msgs::msg::NebulaPackets>();
       }
@@ -386,36 +274,10 @@ private:
       }
       // 票 07 票外加固(用户已同意):时间尺度合理性门,只在 use_sensor_time=true
       // 路径生效。复用包接收时刻避免逐包读 system_clock;仅离线 stamp=0 时于闭合帧回退一次。
-      if (config_->use_sensor_time) {
-        const uint64_t host_ref_ns =
-          receive_time_ns != 0 ? receive_time_ns
-                               : (metadata.did_scan_complete ? current_system_time_ns() : 0ULL);
-        if (host_ref_ns != 0) {
-          const int64_t delta_ns =
-            static_cast<int64_t>(metadata.selected_scan_timestamp_ns) -
-            static_cast<int64_t>(host_ref_ns);
-          // 文案与完整版 vanjee_ros_wrapper.cpp 逐字一致(评审建议:跨台 grep
-          // "time scale gate" 两版可统一排障);阈值共用 VANJEE_STAMP_SCALE_GATE_NS。
-          if (std::llabs(delta_ns) > drivers::VANJEE_STAMP_SCALE_GATE_NS) {
-            const int64_t now_ns = get_clock()->now().nanoseconds();
-            if (
-              last_time_scale_gate_log_ns_ == 0 ||
-              (now_ns - last_time_scale_gate_log_ns_) >= 5'000'000'000LL) {
-              last_time_scale_gate_log_ns_ = now_ns;
-              RCLCPP_ERROR(
-                get_logger(),
-                "Vanjee time scale gate (frame_id=%s): converted sensor stamp deviates "
-                "%.3f s from host clock (|delta| > 5 s), timestamp_offset_sec=%.3f. "
-                "Common causes: sensor-side UTC offset vs driver offset mismatch "
-                "(760A: utc_offset=0 -> driver -37, utc_offset=37 -> driver 0; "
-                "750E: always -37), or sensor not locked/synchronized. Report-only: "
-                "stamp kept, no frame dropped.",
-                frame_id_.c_str(), static_cast<double>(delta_ns) * 1e-9,
-                config_->timestamp_offset_sec);
-            }
-          }
-        }
-      }
+      check_vanjee_stamp_scale_gate(
+        config_->use_sensor_time, receive_time_ns, metadata.selected_scan_timestamp_ns,
+        metadata.did_scan_complete, config_->timestamp_offset_sec, frame_id_,
+        get_logger(), *get_clock(), last_time_scale_gate_log_ns_);
     }
     if (
       online && online_->packets_pub && result.metadata_or_error.has_value() &&
@@ -428,24 +290,25 @@ private:
 
   void publish_pointcloud(const drivers::NebulaPointCloudPtr & cloud, double timestamp_s)
   {
+    if (!cloud) {
+      return;
+    }
     scans_published_++;
     last_scan_ns_ = current_system_time_ns();
     const rclcpp::Time stamp(static_cast<int64_t>(timestamp_s * 1e9));
 
-    auto publish = [&](auto msg, const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr &
-                         pub) {
-      msg.header.stamp = stamp;
-      msg.header.frame_id = frame_id_;
-      pub->publish(std::move(msg));
-    };
-
-    if (vanjee_points_pub_->get_subscription_count() > 0) {
-      publish(to_ros_msg(*cloud), vanjee_points_pub_);
+    if (has_ros_subscribers(vanjee_points_pub_)) {
+      auto msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+      fill_point_cloud2(*msg, *cloud, stamp, frame_id_);
+      vanjee_points_pub_->publish(std::move(msg));
     }
-    if (aw_points_pub_ && aw_points_pub_->get_subscription_count() > 0) {
-      publish(to_ros_msg(drivers::convert_point_xyzircaedt_to_point_xyzir(*cloud)), aw_points_pub_);
+    if (has_ros_subscribers(aw_points_pub_)) {
+      auto msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+      fill_point_cloud2(
+        *msg, drivers::convert_point_xyzircaedt_to_point_xyzir(*cloud), stamp, frame_id_);
+      aw_points_pub_->publish(std::move(msg));
     }
-    if (raw_pub_ && raw_pub_->get_subscription_count() > 0) {
+    if (has_ros_subscribers(raw_pub_)) {
       drivers::PointCloud<PointXYZIRT> raw;
       raw.reserve(cloud->size());
       for (const auto & p : *cloud) {
@@ -453,7 +316,9 @@ private:
           p.x, p.y, p.z, static_cast<float>(p.intensity), p.channel, 0,
           static_cast<double>(p.time_stamp) * 1e-9});
       }
-      publish(to_ros_msg(raw), raw_pub_);
+      auto msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+      fill_point_cloud2(*msg, raw, stamp, frame_id_);
+      raw_pub_->publish(std::move(msg));
     }
   }
 

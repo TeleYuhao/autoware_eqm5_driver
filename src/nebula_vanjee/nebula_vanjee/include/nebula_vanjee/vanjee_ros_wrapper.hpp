@@ -33,10 +33,10 @@
 #include <std_msgs/msg/float64.hpp>
 
 #include "nebula_vanjee/vanjee_agnocast_transport.hpp"
+#include "nebula_vanjee/vanjee_wrapper_utils.hpp"
 
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -45,41 +45,6 @@
 
 namespace nebula::ros
 {
-
-/// @brief 将点云元数据、字段描述与点字节直接写入目标 PointCloud2（零中间整云拷贝，兼容 Agnocast SHM 借用消息）
-template <typename PointT>
-inline void fill_point_cloud2(
-  sensor_msgs::msg::PointCloud2 & msg, const drivers::PointCloud<PointT> & cloud,
-  const rclcpp::Time & stamp, const std::string & frame_id)
-{
-  msg.header.stamp = stamp;
-  msg.header.frame_id = frame_id;
-  msg.height = 1;
-  msg.width = static_cast<uint32_t>(cloud.size());
-
-  const auto point_fields = PointT::fields();
-  msg.fields.clear();
-  msg.fields.reserve(point_fields.size());
-  for (const auto & field : point_fields) {
-    sensor_msgs::msg::PointField ros_field;
-    ros_field.name = field.name;
-    ros_field.offset = field.offset;
-    ros_field.datatype = detail::to_ros_datatype(field.datatype);
-    ros_field.count = field.count;
-    msg.fields.push_back(std::move(ros_field));
-  }
-
-  msg.point_step = static_cast<uint32_t>(sizeof(PointT));
-  msg.row_step = msg.point_step * msg.width;
-  msg.is_bigendian = false;
-  msg.is_dense = true;
-
-  const size_t data_size = cloud.size() * sizeof(PointT);
-  msg.data.resize(data_size);
-  if (data_size > 0) {
-    std::memcpy(msg.data.data(), cloud.data(), data_size);
-  }
-}
 
 struct ConfigError
 {
@@ -97,39 +62,6 @@ util::expected<drivers::VanjeeSensorConfiguration, ConfigError>
 load_config_from_ros_parameters(
   rclcpp::Node & node, drivers::SensorModel model, std::string & frame_id,
   std::string & horizontal_angle_file, std::string & vertical_angle_file);
-
-/// @brief Vendor-compatible point layout (POINT_TYPE=XYZIRT of the Vanjee
-/// SDK): x/y/z/intensity FLOAT32, ring UINT16, timestamp FLOAT64.
-/// @details The `timestamp` field carries the per-point offset in SECONDS
-/// relative to the first point of the scan (the vendor's
-/// use_offset_timestamp=true / ts_first_point=true mode, which the vehicle
-/// deployment uses). This makes the cloud a drop-in replacement for the
-/// vendor SDK output consumed by the existing Autoware preprocessing
-/// pipeline (eqm5_pointcloud_adapter matches fields by name+datatype).
-struct alignas(8) PointXYZIRT
-{
-  float x;
-  float y;
-  float z;
-  float intensity;
-  uint16_t ring;
-  uint16_t padding_;
-  double timestamp;
-
-  using NebulaPointField = drivers::PointField;
-
-  static std::array<NebulaPointField, 6> fields()
-  {
-    using DT = NebulaPointField::DataType;
-    return {
-      {{"x", offsetof(PointXYZIRT, x), DT::Float32, 1},
-       {"y", offsetof(PointXYZIRT, y), DT::Float32, 1},
-       {"z", offsetof(PointXYZIRT, z), DT::Float32, 1},
-       {"intensity", offsetof(PointXYZIRT, intensity), DT::Float32, 1},
-       {"ring", offsetof(PointXYZIRT, ring), DT::UInt16, 1},
-       {"timestamp", offsetof(PointXYZIRT, timestamp), DT::Float64, 1}}};
-  }
-};
 
 /// @brief ROS 2 wrapper for the Vanjee 750 / 760 driver.
 /// @details Bridges the decoder/hw-interface stack with ROS 2 following the

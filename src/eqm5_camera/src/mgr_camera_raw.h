@@ -54,7 +54,6 @@ public:
 
 private:
   void PubRoutine();  // 发布线程主体：出队 → 映射/剥离/转换 → 直填发布 rgb8
-  bool configureVicSession();
   bool allocAndProbeVicPool(int probe_src_fd, int color_format);
   void destroyVicPool();
 

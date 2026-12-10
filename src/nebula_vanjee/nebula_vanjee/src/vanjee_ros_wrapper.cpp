@@ -14,7 +14,6 @@
 
 #include "nebula_vanjee/vanjee_ros_wrapper.hpp"
 
-#include <ament_index_cpp/get_package_share_directory.hpp>
 #include <nebula_core_ros/parameter_descriptors.hpp>
 #include <nebula_core_ros/point_cloud_conversions.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
@@ -23,8 +22,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstddef>
-#include <cstdlib>
-#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -34,36 +31,6 @@ namespace nebula::ros
 namespace
 {
 constexpr double k_ns_to_ms = 1e-6;
-
-/// Expand `$(find-pkg-share <pkg>)` in a path. Launch files substitute this
-/// syntax, but `ros2 run --params-file` does not — expanding here makes the
-/// shipped config yaml work from every entry point (750 calibration paths).
-std::string expand_pkg_share(const std::string & path)
-{
-  const std::string marker = "$(find-pkg-share ";
-  const auto start = path.find(marker);
-  if (start == std::string::npos) {
-    return path;
-  }
-  const auto end = path.find(')', start);
-  if (end == std::string::npos) {
-    return path;
-  }
-  const auto package = path.substr(start + marker.size(), end - start - marker.size());
-  try {
-    return path.substr(0, start) +
-           ament_index_cpp::get_package_share_directory(package) + path.substr(end + 1);
-  } catch (const std::exception &) {
-    return path;  // unknown package: let the downstream file-open produce the error
-  }
-}
-
-uint64_t current_system_time_ns()
-{
-  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                 std::chrono::system_clock::now().time_since_epoch())
-                                 .count());
-}
 
 template <typename T>
 util::expected<T, ConfigError> declare_required_parameter(
@@ -77,27 +44,6 @@ util::expected<T, ConfigError> declare_required_parameter(
       ConfigError::Code::PARAMETER_DECLARATION_FAILED,
       "Failed to declare/read parameter '" + name + "': " + e.what()};
   }
-}
-
-/// Vanjee return modes: the sensor sends 1st/2nd echo (echo_num 1/2).
-/// "Dual" publishes both echoes; any single mode publishes the first echo.
-drivers::ReturnMode parse_return_mode(const std::string & value)
-{
-  if (value == "Dual") return drivers::ReturnMode::DUAL;
-  if (
-    value == "First" || value == "SingleFirst" || value == "SingleLast" ||
-    value == "SingleStrongest")
-    return drivers::ReturnMode::FIRST;
-  return drivers::ReturnMode::UNKNOWN;
-}
-
-/// 统一订阅门控判据：同时检测跨进程 DDS 与同容器进程内订阅数
-template <typename PublisherPtr>
-bool has_subscribers(const PublisherPtr & publisher)
-{
-  return publisher &&
-         (publisher->get_subscription_count() > 0 ||
-          publisher->get_intra_process_subscription_count() > 0);
 }
 }  // namespace
 
@@ -146,13 +92,12 @@ load_config_from_ros_parameters(
 
   const auto polling_interval_ms = node.declare_parameter<int64_t>(
     "connection.polling_interval_ms", config.polling_interval_ms, param_read_only());
-  if (polling_interval_ms <= 0 || polling_interval_ms > std::numeric_limits<int32_t>::max()) {
+  const auto validated_polling_ms = validate_polling_interval_ms(polling_interval_ms);
+  if (!validated_polling_ms.has_value()) {
     return ConfigError{
-      ConfigError::Code::PARAMETER_VALIDATION_FAILED,
-      "Parameter 'connection.polling_interval_ms' must be in [1, INT32_MAX], got " +
-        std::to_string(polling_interval_ms)};
+      ConfigError::Code::PARAMETER_VALIDATION_FAILED, validated_polling_ms.error()};
   }
-  config.polling_interval_ms = static_cast<int32_t>(polling_interval_ms);
+  config.polling_interval_ms = validated_polling_ms.value();
 
   // Defaults follow the vendor const params per model.
   const float default_min_range = model == drivers::SensorModel::VANJEE_750 ? 0.01F : 0.5F;
@@ -410,25 +355,25 @@ void VanjeeRosWrapper::publish_pointcloud_callback(
     pub->publish(std::move(msg));
   };
 
-  if (has_subscribers(publishers_.vanjee_points)) {
+  if (has_ros_subscribers(publishers_.vanjee_points)) {
     // 直接向传输层分配/借用的目标消息就地填充，消除先转完整 PointCloud2 再整云拷贝的双重开销
     publishers_.vanjee_points->publish_direct(
       [this, &pointcloud, &cloud_stamp](sensor_msgs::msg::PointCloud2 & msg) {
         fill_point_cloud2(msg, *pointcloud, cloud_stamp, frame_id_);
       });
   }
-  if (has_subscribers(publishers_.aw_points)) {
+  if (has_ros_subscribers(publishers_.aw_points)) {
     publish_all(
       nebula::ros::to_ros_msg(drivers::convert_point_xyzircaedt_to_point_xyzir(*pointcloud)),
       publishers_.aw_points);
   }
-  if (has_subscribers(publishers_.aw_points_ex)) {
+  if (has_ros_subscribers(publishers_.aw_points_ex)) {
     publish_all(
       nebula::ros::to_ros_msg(
         drivers::convert_point_xyzircaedt_to_point_xyziradt(*pointcloud, timestamp_s)),
       publishers_.aw_points_ex);
   }
-  if (has_subscribers(publishers_.pointcloud_raw)) {
+  if (has_ros_subscribers(publishers_.pointcloud_raw)) {
     // Vendor-compatible XYZIRT layout (see PointXYZIRT docs).
     drivers::PointCloud<PointXYZIRT> raw_cloud;
     raw_cloud.reserve(pointcloud->size());
@@ -453,7 +398,7 @@ void VanjeeRosWrapper::receive_cloud_packet_callback(
     metadata.timestamp_ns.has_value() ? *metadata.timestamp_ns : current_system_time_ns();
 
   auto * online_mode = std::get_if<OnlineMode>(&runtime_mode_);
-  if (online_mode && has_subscribers(online_mode->packets_pub)) {
+  if (online_mode && has_ros_subscribers(online_mode->packets_pub)) {
     if (!online_mode->current_scan_packets_msg) {
       online_mode->current_scan_packets_msg = std::make_unique<nebula_msgs::msg::NebulaPackets>();
     }
@@ -549,34 +494,10 @@ void VanjeeRosWrapper::process_packet(
   // 票 07 票外加固(用户已同意):时间尺度合理性门,只在 use_sensor_time=true
   // 路径生效。复用包接收时刻(SO_TIMESTAMP 内核戳或按需读取的 system_clock)
   // 避免逐包调用 system_clock;仅离线包 stamp=0 退化场景于闭合帧回退读钟一次。
-  if (config_->use_sensor_time) {
-    const uint64_t host_ref_ns =
-      receive_time_ns != 0 ? receive_time_ns
-                           : (metadata.did_scan_complete ? current_system_time_ns() : 0ULL);
-    if (host_ref_ns != 0) {
-      const int64_t delta_ns =
-        static_cast<int64_t>(metadata.selected_scan_timestamp_ns) -
-        static_cast<int64_t>(host_ref_ns);
-      if (std::llabs(delta_ns) > drivers::VANJEE_STAMP_SCALE_GATE_NS) {
-        const int64_t now_ns = get_clock()->now().nanoseconds();
-        if (
-          last_time_scale_gate_log_ns_ == 0 ||
-          (now_ns - last_time_scale_gate_log_ns_) >= 5'000'000'000LL) {
-          last_time_scale_gate_log_ns_ = now_ns;
-          RCLCPP_ERROR(
-            get_logger(),
-            "Vanjee time scale gate (frame_id=%s): converted sensor stamp deviates "
-            "%.3f s from host clock (|delta| > 5 s), timestamp_offset_sec=%.3f. "
-            "Common causes: sensor-side UTC offset vs driver offset mismatch "
-            "(760A: utc_offset=0 -> driver -37, utc_offset=37 -> driver 0; "
-            "750E: always -37), or sensor not locked/synchronized. Report-only: "
-            "stamp kept, no frame dropped.",
-            frame_id_.c_str(), static_cast<double>(delta_ns) * 1e-9,
-            config_->timestamp_offset_sec);
-        }
-      }
-    }
-  }
+  check_vanjee_stamp_scale_gate(
+    config_->use_sensor_time, receive_time_ns, metadata.selected_scan_timestamp_ns,
+    metadata.did_scan_complete, config_->timestamp_offset_sec, frame_id_,
+    get_logger(), *get_clock(), last_time_scale_gate_log_ns_);
 
   auto * online_mode = std::get_if<OnlineMode>(&runtime_mode_);
   if (
@@ -593,7 +514,7 @@ void VanjeeRosWrapper::publish_debug_durations(
   uint64_t receive_duration_ns, uint64_t decode_duration_ns, uint64_t publish_duration_ns) const
 {
   const auto publish_metric = [](const auto & publisher, const uint64_t duration_ns) {
-    if (!has_subscribers(publisher)) {
+    if (!has_ros_subscribers(publisher)) {
       return;
     }
 

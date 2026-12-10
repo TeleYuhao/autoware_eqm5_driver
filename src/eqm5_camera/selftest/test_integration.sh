@@ -251,6 +251,13 @@ check('RCLCPP_COMPONENTS_REGISTER_NODE' in node_src,
 check('rclcpp::NodeOptions' in node_src,
       'TztekCameraNode 构造函数应接受 rclcpp::NodeOptions')
 
+with open(os.path.join(dir_cam, 'src', 'vic_helpers.hpp'), encoding='utf-8') as f:
+    vic_hpp = f.read()
+check('configure_vic_transform_session' in vic_hpp and
+      'make_vic_transform_params' in vic_hpp and
+      'NvBufSurfTransformCompute_VIC' in vic_hpp,
+      'vic_helpers.hpp 应定义共享的 VIC 会话与变换参数辅助函数')
+
 with open(os.path.join(dir_cam, 'src', 'mgr_camera_raw.h'), encoding='utf-8') as f:
     raw_h = f.read()
 with open(os.path.join(dir_cam, 'src', 'mgr_camear_raw.cpp'), encoding='utf-8') as f:
@@ -261,9 +268,10 @@ check('PublishDirect' in raw_cpp,
       'CMgrCameraRaw::PubRoutine 应通过 PublishDirect 直写发布器目标缓冲')
 check('UsesHardwareVic' in raw_h and 'RawConvertMode' in raw_h,
       'CMgrCameraRaw 应暴露 UsesHardwareVic() 与 RawConvertMode 状态')
-for sym in ('NvBufSurfTransformCompute_VIC', 'NVBUF_COLOR_FORMAT_RGB',
-            'NVBUF_COLOR_FORMAT_BGRA', 'NvBufSurf::NvTransform',
-            'NvBufSurfaceMap', 'NvBufSurfaceSyncForCpu', 'NvBufSurfaceUnMap',
+for sym in ('configure_vic_transform_session', 'make_vic_transform_params',
+            'NVBUF_COLOR_FORMAT_RGB', 'NVBUF_COLOR_FORMAT_BGRA',
+            'NvBufSurf::NvTransform', 'NvBufSurfaceMap',
+            'NvBufSurfaceSyncForCpu', 'NvBufSurfaceUnMap',
             'NvBufSurf::NvDestroy', 'ARGBToRAW', 'dispatch_raw_slot'):
     check(sym in raw_cpp, f'mgr_camear_raw.cpp 应接入 VIC 硬件转换关键原语 {sym}')
 check(raw_cpp.find('m_thread.join') >= 0 and 'destroyVicPool' in raw_cpp,
@@ -282,12 +290,20 @@ check('UsesHardwareVic' in mgr_cpp and 'SetSkipCpuMap(true)' in mgr_cpp,
 check(mgr_cpp.find('m_pCameraraw->Init()') < mgr_cpp.find('m_pCameraBase->Init()'),
       'raw 链须在 m_pCameraBase->Init() 前完成 VIC 探测并决定 SetSkipCpuMap')
 
+with open(os.path.join(dir_cam, 'src', 'camera_publish.h'), encoding='utf-8') as f:
+    pub_h = f.read()
+check('publish_direct_with_info' in pub_h and 'info_pub->publish(info)' in pub_h,
+      'camera_publish.h 应提供共享直写编排模板 publish_direct_with_info 并同步发布 camera_info')
+check(0 <= pub_h.find('alloc_fn()') < pub_h.find('info_pub->publish(info)') < pub_h.find('publish_fn(std::move(msg))'),
+      'publish_direct_with_info 应按 alloc -> info_pub->publish -> publish_fn(std::move(msg)) 顺序编排')
+
 with open(os.path.join(dir_cam, 'src', 'camera_publish.cpp'), encoding='utf-8') as f:
     pub_cpp = f.read()
-check('std::make_unique<sensor_msgs::msg::CompressedImage>' in pub_cpp and
+check('publish_direct_with_info' in pub_cpp and
+      'std::make_unique<sensor_msgs::msg::CompressedImage>' in pub_cpp and
       'std::make_unique<sensor_msgs::msg::Image>' in pub_cpp and
       'pub_->publish(std::move(msg))' in pub_cpp,
-      'DDS 发布路径应构造 unique_ptr 并以 std::move 发布')
+      'DDS 发布路径应经 publish_direct_with_info 构造 unique_ptr 并以 std::move 发布')
 
 with open(os.path.join(dir_cam, 'src', 'agnocast_transport.hpp'), encoding='utf-8') as f:
     agno_hpp = f.read()
@@ -295,10 +311,10 @@ agno_flat = ' '.join(agno_hpp.split())
 check('agnocast::create_publisher<MsgT>( node.get()' in agno_flat or
       'agnocast::create_publisher<MsgT>(node.get()' in agno_flat,
       'AgnocastPub 构造应透传 node.get() 而非丢弃节点引用')
-check('setup_camera_info' in agno_hpp and 'info_pub_->publish(info_)' in agno_hpp,
-      'Agnocast 分支应建立并同步 1:1 发布 DDS camera_info')
-check(agno_hpp.find('borrow_loaned_message') < agno_hpp.find('info_pub_->publish'),
-      'Agnocast 分支应在 borrow_loaned_message 成功后才发 camera_info，保证 1:1 对齐')
+check('setup_camera_info' in agno_hpp and 'publish_direct_with_info' in agno_hpp,
+      'Agnocast 分支应建立并经 publish_direct_with_info 同步 1:1 发布 DDS camera_info')
+check('borrow_loaned_message' in agno_hpp and 'pub_->publish(std::move(loaned))' in agno_hpp,
+      'Agnocast 分支应在 borrow_loaned_message 成功后才经 publish_direct_with_info 发布')
 
 with open(os.path.join(dir_cam, 'src', 'v4l2cam.hpp'), encoding='utf-8') as f:
     v4l2_h = f.read()
@@ -332,7 +348,8 @@ with open(os.path.join(dir_cam, 'src', 'mgr_camear_jpegenc.cpp'), encoding='utf-
 for token, desc in [
     ('EQM5_HAS_JETSON_MMAPI', 'mgr_camear_jpegenc.cpp 应保留 EQM5_HAS_JETSON_MMAPI 条件编译边界'),
     ('NVBUF_COLOR_FORMAT_YUV420', 'compressed 链硬件池应分配 NVBUF_COLOR_FORMAT_YUV420 表面'),
-    ('NvBufSurfTransformCompute_VIC', 'compressed 链应显式指定 VIC 计算后端做格式转换'),
+    ('configure_vic_transform_session', 'compressed 链应调用共享 configure_vic_transform_session() 设定 VIC 后端'),
+    ('make_vic_transform_params', 'compressed 链应调用共享 make_vic_transform_params() 构造变换参数'),
     ('NvBufSurf::NvTransform', 'compressed 链 Save() 应使用 NvBufSurf::NvTransform 同步离场转换'),
     ('encodeFromFd', 'compressed 链编码线程应调用 NvJPEGEncoder::encodeFromFd 完成硬件编码'),
     ('PublishDirect', 'compressed 链应通过 PublishDirect 直写发布缓冲'),

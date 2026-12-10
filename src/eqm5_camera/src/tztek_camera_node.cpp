@@ -385,7 +385,7 @@ bool TztekCameraNode::start_cameras()
     int cam_idx = eqm5_camera::camera_index(port_ids, pipeid);
 
     const auto fmt_it = DateTypeMap.find(format);
-    RCLCPP_INFO(get_logger(), "pipeid:%d camIdx:%d video:%d %ux%u@%u format:%s",
+    RCLCPP_INFO(get_logger(), "pipeid:%d camera_idx:%d video:%d %ux%u@%u format:%s",
       pipeid, cam_idx, video, width, height, fps,
       (fmt_it != DateTypeMap.end() ? fmt_it->second : "未知"));
 

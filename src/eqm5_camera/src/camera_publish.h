@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 
+#include "eqm5_camera/stamp_offset.h"
 #include "image_publisher_base.h"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
@@ -55,6 +56,46 @@ void populate_compressed_image_metadata(
 void populate_raw_image_metadata(
   sensor_msgs::msg::Image & msg, struct timespec st_time, const std::string & frame_id,
   int width, int height);
+
+/// DDS / agnocast 共用直写发布编排：校验入参 → 分配/借出消息 → 时间戳补偿 →
+/// 填充元数据 → data.resize(alloc_bytes) + fill_fn 直写 → 按实际字节收缩 →
+/// 1:1 同戳发送 DDS camera_info → 移动发布图像（防分配或写入失败产生孤儿 info）
+template <typename AllocFn, typename MetaFn, typename PublishFn>
+inline bool publish_direct_with_info(
+  struct timespec st_time, std::size_t alloc_bytes, const IImagePub::FillFn & fill_fn,
+  long long offset_ns,
+  const rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr & info_pub,
+  sensor_msgs::msg::CameraInfo & info,
+  AllocFn && alloc_fn, MetaFn && meta_fn, PublishFn && publish_fn)
+{
+  if (alloc_bytes == 0 || !fill_fn) {
+    return false;
+  }
+  auto msg = alloc_fn();
+  if (!msg) {
+    return false;
+  }
+
+  // 时间戳常数补偿（stamp_offset.h；缺省 0 不改变行为）
+  st_time = apply_stamp_offset(st_time, offset_ns);
+  meta_fn(*msg, st_time);
+  msg->data.resize(alloc_bytes);
+  const int written = fill_fn(msg->data.data(), alloc_bytes);
+  if (written <= 0 || static_cast<std::size_t>(written) > alloc_bytes) {
+    return false;
+  }
+  if (static_cast<std::size_t>(written) != alloc_bytes) {
+    msg->data.resize(static_cast<std::size_t>(written));
+  }
+
+  // camera_info 与图像同一时间戳，先发 info 后移动发布 image
+  if (info_pub) {
+    info.header.stamp = msg->header.stamp;
+    info_pub->publish(info);
+  }
+  publish_fn(std::move(msg));
+  return true;
+}
 
 /// 压缩链发布器：<base>/image/compressed + <base>/camera_info
 class CompressedImagePublisher : public IImagePub

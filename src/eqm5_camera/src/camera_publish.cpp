@@ -92,31 +92,15 @@ CompressedImagePublisher::CompressedImagePublisher(
 bool CompressedImagePublisher::PublishDirect(
   struct timespec st_time, std::size_t alloc_bytes, const FillFn & fill_fn)
 {
-  if (alloc_bytes == 0 || !fill_fn) {
-    return false;
-  }
-
-  // 时间戳常数补偿（stamp_offset.h；缺省 0 不改变行为）
-  st_time = apply_stamp_offset(st_time, offset_ns_);
-
-  auto msg = std::make_unique<sensor_msgs::msg::CompressedImage>();
-  populate_compressed_image_metadata(*msg, st_time, frame_id_);
-  msg->data.resize(alloc_bytes);
-  const int written = fill_fn(msg->data.data(), alloc_bytes);
-  if (written <= 0 || static_cast<std::size_t>(written) > alloc_bytes) {
-    return false;
-  }
-  if (static_cast<std::size_t>(written) != alloc_bytes) {
-    msg->data.resize(static_cast<std::size_t>(written));
-  }
-
-  // camera_info 与图像同一时间戳，先发 info 后移动发布 image（unique_ptr 零额外拷贝）
-  if (info_pub_) {
-    info_.header.stamp = msg->header.stamp;
-    info_pub_->publish(info_);
-  }
-  pub_->publish(std::move(msg));
-  return true;
+  return publish_direct_with_info(
+    st_time, alloc_bytes, fill_fn, offset_ns_, info_pub_, info_,
+    []() { return std::make_unique<sensor_msgs::msg::CompressedImage>(); },
+    [this](sensor_msgs::msg::CompressedImage & msg, struct timespec ts) {
+      populate_compressed_image_metadata(msg, ts, frame_id_);
+    },
+    [this](std::unique_ptr<sensor_msgs::msg::CompressedImage> msg) {
+      pub_->publish(std::move(msg));
+    });
 }
 
 // ---------------------------------------------------------------- raw 链
@@ -136,29 +120,15 @@ RawImagePublisher::RawImagePublisher(
 bool RawImagePublisher::PublishDirect(
   struct timespec st_time, std::size_t alloc_bytes, const FillFn & fill_fn)
 {
-  if (alloc_bytes == 0 || !fill_fn) {
-    return false;
-  }
-
-  st_time = apply_stamp_offset(st_time, offset_ns_);
-
-  auto msg = std::make_unique<sensor_msgs::msg::Image>();
-  populate_raw_image_metadata(*msg, st_time, frame_id_, width_, height_);
-  msg->data.resize(alloc_bytes);
-  const int written = fill_fn(msg->data.data(), alloc_bytes);
-  if (written <= 0 || static_cast<std::size_t>(written) > alloc_bytes) {
-    return false;
-  }
-  if (static_cast<std::size_t>(written) != alloc_bytes) {
-    msg->data.resize(static_cast<std::size_t>(written));
-  }
-
-  if (info_pub_) {
-    info_.header.stamp = msg->header.stamp;
-    info_pub_->publish(info_);
-  }
-  pub_->publish(std::move(msg));
-  return true;
+  return publish_direct_with_info(
+    st_time, alloc_bytes, fill_fn, offset_ns_, info_pub_, info_,
+    []() { return std::make_unique<sensor_msgs::msg::Image>(); },
+    [this](sensor_msgs::msg::Image & msg, struct timespec ts) {
+      populate_raw_image_metadata(msg, ts, frame_id_, width_, height_);
+    },
+    [this](std::unique_ptr<sensor_msgs::msg::Image> msg) {
+      pub_->publish(std::move(msg));
+    });
 }
 
 }  // namespace eqm5_camera

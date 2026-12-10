@@ -6,6 +6,7 @@
 #include <string>
 
 #include "eqm5_camera/camera_naming.h"
+#include "vic_helpers.hpp"
 #if defined(EQM5_HAS_JETSON_MMAPI)
 #include "NvBufSurface.h"
 #include "NvJpegEncoder.h"
@@ -215,28 +216,14 @@ bool CMgrCameraJpegEnc::Save(
   // 采集线程首次设定 VIC 计算后端，随后同步把 V4L2 DMA-BUF 转为 YUV420 入池后立即归还 V4L2 双缓冲
   static thread_local bool s_vic_session_configured = false;
   if (!s_vic_session_configured) {
-    NvBufSurfTransformConfigParams cfg{};
-    cfg.compute_mode = NvBufSurfTransformCompute_VIC;
-    cfg.gpu_id = 0;
-    cfg.cuda_stream = nullptr;
-    if (NvBufSurfTransformSetSessionParams(&cfg) != NvBufSurfTransformError_Success) {
+    if (!eqm5_camera::configure_vic_transform_session()) {
       debug_warn("chan[%d] NvBufSurfTransformSetSessionParams(VIC) failed\n", m_dwChan);
     }
     s_vic_session_configured = true;
   }
 
-  NvBufSurf::NvCommonTransformParams transform_params{};
-  transform_params.src_top = 0;
-  transform_params.src_left = 0;
-  transform_params.src_width = static_cast<uint32_t>(n_width);
-  transform_params.src_height = static_cast<uint32_t>(n_height);
-  transform_params.dst_top = 0;
-  transform_params.dst_left = 0;
-  transform_params.dst_width = static_cast<uint32_t>(m_dwWidth);
-  transform_params.dst_height = static_cast<uint32_t>(m_dwHeight);
-  transform_params.flag = NVBUFSURF_TRANSFORM_FILTER;
-  transform_params.flip = NvBufSurfTransform_None;
-  transform_params.filter = NvBufSurfTransformInter_Nearest;
+  NvBufSurf::NvCommonTransformParams transform_params =
+    eqm5_camera::make_vic_transform_params(m_dwWidth, m_dwHeight);
 
   if (NvBufSurf::NvTransform(&transform_params, dmabuff_fd, m_slots[idx].dmabuf_fd) != 0) {
     debug_err("chan[%d] NvBufSurf::NvTransform(VIC YUV420) failed, drop\n", m_dwChan);
@@ -267,6 +254,8 @@ void CMgrCameraJpegEnc::EncRoutine()
     const int src_fd = m_slots[idx].dmabuf_fd;
     const struct timespec ts = m_slots[idx].ts;
 
+    // encodeFromFd 需在编码完成后才返回实际字节数 encoded_size（且内部可能按需 realloc m_pOutBuf）；
+    // 因此先写入复用的 m_pOutBuf 再按精确 bytes 分配 msg->data，避免每帧在 msg->data 按最坏 ~6MB 预分配
     unsigned long encoded_size = m_outBufCap;
     const int enc_ret = m_pJpegEnc->encodeFromFd(
       src_fd, JCS_YCbCr, &m_pOutBuf, encoded_size, m_dwQuality);

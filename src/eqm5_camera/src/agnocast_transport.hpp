@@ -51,32 +51,11 @@ public:
   bool PublishDirect(
     struct timespec st_time, std::size_t alloc_bytes, const FillFn & fill_fn) override
   {
-    if (alloc_bytes == 0 || !fill_fn) {
-      return false;
-    }
-    auto loaned = pub_->borrow_loaned_message();
-    if (!loaned) {
-      return false;  // SHM 池耗尽：与帧池满同策略，丢本帧（同时不发孤儿 camera_info）
-    }
-
-    st_time = apply_stamp_offset(st_time, offset_ns_);
-    fill_metadata(*loaned, st_time);
-    loaned->data.resize(alloc_bytes);
-    const int written = fill_fn(loaned->data.data(), alloc_bytes);
-    if (written <= 0 || static_cast<std::size_t>(written) > alloc_bytes) {
-      return false;
-    }
-    if (static_cast<std::size_t>(written) != alloc_bytes) {
-      loaned->data.resize(static_cast<std::size_t>(written));
-    }
-
-    // 1:1 同戳通过 DDS 发送 camera_info（先发 info 后发 image，对齐 DDS 路径时序）
-    if (info_pub_) {
-      info_.header.stamp = loaned->header.stamp;
-      info_pub_->publish(info_);
-    }
-    pub_->publish(std::move(loaned));
-    return true;
+    return publish_direct_with_info(
+      st_time, alloc_bytes, fill_fn, offset_ns_, info_pub_, info_,
+      [this]() { return pub_->borrow_loaned_message(); },
+      [this](MsgT & msg, struct timespec ts) { fill_metadata(msg, ts); },
+      [this](auto loaned) { pub_->publish(std::move(loaned)); });
   }
 
 protected:

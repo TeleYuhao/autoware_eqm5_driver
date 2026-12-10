@@ -2,36 +2,12 @@
 
 #include "eqm5_camera/camera_naming.h"
 #include "libyuv.h"
+#include "vic_helpers.hpp"
 #include "vin_log.h"
 
 #ifdef TZTEK_V4L2_DMA
 #include "NvBufSurface.h"
 #endif
-
-namespace
-{
-
-#ifdef TZTEK_V4L2_DMA
-NvBufSurf::NvCommonTransformParams makeTransformParams(int width, int height)
-{
-  NvBufSurf::NvCommonTransformParams tparams{};
-  tparams.src_width = static_cast<uint32_t>(width);
-  tparams.src_height = static_cast<uint32_t>(height);
-  tparams.src_top = 0;
-  tparams.src_left = 0;
-  tparams.dst_width = static_cast<uint32_t>(width);
-  tparams.dst_height = static_cast<uint32_t>(height);
-  tparams.dst_top = 0;
-  tparams.dst_left = 0;
-  tparams.flag = static_cast<NvBufSurfTransform_Transform_Flag>(
-    NVBUFSURF_TRANSFORM_FILTER | NVBUFSURF_TRANSFORM_CROP_SRC | NVBUFSURF_TRANSFORM_CROP_DST);
-  tparams.flip = NvBufSurfTransform_None;
-  tparams.filter = NvBufSurfTransformInter_Nearest;
-  return tparams;
-}
-#endif
-
-}  // namespace
 
 CMgrCameraRaw::CMgrCameraRaw(
   rclcpp::Node::SharedPtr node, int dw_chan, int dw_width, int dw_height, int dw_fps_cap,
@@ -45,19 +21,6 @@ CMgrCameraRaw::CMgrCameraRaw(
 CMgrCameraRaw::~CMgrCameraRaw()
 {
   Release();
-}
-
-bool CMgrCameraRaw::configureVicSession()
-{
-#ifdef TZTEK_V4L2_DMA
-  NvBufSurfTransformConfigParams session_params{};
-  session_params.compute_mode = NvBufSurfTransformCompute_VIC;
-  session_params.gpu_id = 0;
-  session_params.cuda_stream = nullptr;
-  return NvBufSurfTransformSetSessionParams(&session_params) == NvBufSurfTransformError_Success;
-#else
-  return false;
-#endif
 }
 
 bool CMgrCameraRaw::allocAndProbeVicPool(int probe_src_fd, int color_format)
@@ -95,7 +58,8 @@ bool CMgrCameraRaw::allocAndProbeVicPool(int probe_src_fd, int color_format)
   }
 
   // 单帧探测：确认 VIC 支持该目标格式转换且可正常 CPU 映射读回
-  NvBufSurf::NvCommonTransformParams tparams = makeTransformParams(m_dwWidth, m_dwHeight);
+  NvBufSurf::NvCommonTransformParams tparams =
+    eqm5_camera::make_vic_transform_params(m_dwWidth, m_dwHeight);
   if (NvBufSurf::NvTransform(&tparams, probe_src_fd, m_pool[0].dmabuf_fd) != 0) {
     destroyVicPool();
     return false;
@@ -171,7 +135,7 @@ bool CMgrCameraRaw::Init()
   src_params.params.colorFormat = NVBUF_COLOR_FORMAT_YUYV;
   src_params.memtag = NvBufSurfaceTag_VIDEO_CONVERT;
 
-  if (configureVicSession() &&
+  if (eqm5_camera::configure_vic_transform_session() &&
     NvBufSurfaceAllocate(&probe_src_surf, 1, &src_params) == 0 &&
     probe_src_surf != nullptr && probe_src_surf->surfaceList != nullptr)
   {
@@ -267,10 +231,11 @@ bool CMgrCameraRaw::Save(
       RawSlot & slot = m_pool[static_cast<std::size_t>(idx)];
 #ifdef TZTEK_V4L2_DMA
       if (use_vic) {
-        if (!configureVicSession()) {
+        if (!eqm5_camera::configure_vic_transform_session()) {
           return false;
         }
-        NvBufSurf::NvCommonTransformParams tparams = makeTransformParams(m_dwWidth, m_dwHeight);
+        NvBufSurf::NvCommonTransformParams tparams =
+          eqm5_camera::make_vic_transform_params(m_dwWidth, m_dwHeight);
         if (NvBufSurf::NvTransform(&tparams, dmabuff_fd, slot.dmabuf_fd) != 0) {
           debug_err("raw VIC NvTransform failed (chan=%d, src_fd=%d, dst_fd=%d)\n",
             m_dwChan, dmabuff_fd, slot.dmabuf_fd);

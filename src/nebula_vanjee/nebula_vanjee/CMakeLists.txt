@@ -10,6 +10,9 @@ option(VANJEE_BUILD_FULL_WRAPPER
 # 最小依赖版节点：仅 rclcpp 核心 + sensor_msgs/std_msgs/nebula_msgs，
 # 可在任意源码编译的 Humble 环境编译（上车保底，见 DEPLOYMENT.md 阶段 0）。
 add_executable(vanjee_ros_wrapper_minimal src/vanjee_ros_wrapper_minimal.cpp)
+target_include_directories(
+  vanjee_ros_wrapper_minimal
+  PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_link_libraries(
   vanjee_ros_wrapper_minimal
   PRIVATE vanjee_decoders::vanjee_decoders vanjee_hw_interfaces::vanjee_hw_interfaces
