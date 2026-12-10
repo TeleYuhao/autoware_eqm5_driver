@@ -25,6 +25,8 @@
 #include "jpeg_encode_api.h"
 #include "vin_log.h"
 
+class NvJPEGEncoder;  // JetPack Multimedia API 硬件编码器前向声明
+
 class CMgrCameraJpegEnc
 {
 public:
@@ -36,11 +38,13 @@ public:
 
   bool Init();     // 分配帧池、创建编码器句柄、建发布者、启动编码线程
   bool Release();  // 停编码线程 + 销毁编码器句柄（幂等）
+  bool UsesHwDmabuf() const noexcept { return m_bHwEnabled; }
 
   /*
-   * 采集回调线程调用：限流后 YUY2→I420 转换入帧池即返回（有界）。
-   * 送编码由编码线程异步完成。dw_fps_cap <= 0 不限流；被限流丢弃的帧
-   * 不做转换与编码（省 CPU）。预留 dmabuff_fd 供后续 NVJPG 直编路径使用。
+   * 采集回调线程调用：
+   *   - HW 路径（EQM5_HAS_JETSON_MMAPI）：限流后同步 VIC（dmabuff_fd → YUV420 硬件槽）并入池即返回；
+   *   - 回退路径：限流后 YUY2→I420 转换入帧池即返回。
+   * 送编码由编码线程异步完成；dw_fps_cap <= 0 不限流。
    */
   bool Save(
     int n_chan, struct timespec st_time, int n_width, int n_height,
@@ -51,15 +55,16 @@ public:
 private:
   bool createHandle();
   bool destroyHandle();
-  void EncRoutine();  // 编码线程主体：出队 → 送编码 → ts 入 FIFO → 还槽
+  void EncRoutine();  // 编码线程主体：出队 → 送编码 → 发布/ts 入 FIFO → 还槽
   void shutdown();    // 停帧池 → join 编码线程 → 销毁句柄（幂等）
 
   static constexpr int kSlotCount = 3;  ///< 帧池槽位：比 V4L2 双缓冲多 1 容忍编码抖动
 
-  /// 帧池槽位：一块 I420 缓冲 + 该帧采集时间戳（捆绑同 raw 链 RawSlot 惯例）
+  /// 帧池槽位：回退路径用 CPU I420 缓冲；HW 路径用 YUV420 DMA-BUF fd（与时间戳捆绑）
   struct JpegSlot
   {
     std::vector<unsigned char> yuv;
+    int dmabuf_fd = -1;
     struct timespec ts {};
   };
 
@@ -70,8 +75,12 @@ private:
   int m_dwQuality = 75;
   int m_nCamIdx = -1;        ///< 相机序号（配置全部端口升序排名，0 起；-1 退回用管道号）
   void * m_pEncHandle = nullptr;
-  std::queue<struct timespec> m_qFrameTs;  ///< 已送编码帧的时间戳（与编码回调同序弹出）
-  std::mutex m_mutex;                      ///< 横跨 InputData+入队持有（锁序与旧版一致，见 EncRoutine 注）
+  NvJPEGEncoder * m_pJpegEnc = nullptr;
+  unsigned char * m_pOutBuf = nullptr;
+  unsigned long m_outBufCap = 0;
+  bool m_bHwEnabled = false;
+  std::queue<struct timespec> m_qFrameTs;  ///< 回退路径：已送编码帧的时间戳（与编码回调同序弹出）
+  std::mutex m_mutex;                      ///< 回退路径：横跨 InputData+入队持有
   eqm5_camera::FramePool m_pool{kSlotCount};
   std::vector<JpegSlot> m_slots;
   std::thread m_encThread;

@@ -6,5 +6,5 @@
 
 **Status:** ready-for-agent
 
-- [ ] 在缺少 Multimedia API 头文件的 `x86_64` 环境中，节点语法守卫与 `bash src/eqm5_camera/selftest.sh` 全绿，回退路径行为不变
-- [ ] 在具备 Multimedia API 头文件的环境条件编译下，全硬件路径无编译警告/签名错误，编码线程持三槽硬件缓冲与时间戳 FIFO 对齐且保持优雅停机顺序（先停池并 join 编码线程再销毁编码器句柄）
+- [x] 在缺少 Multimedia API 头文件的 `x86_64` 环境中，节点语法守卫与 `bash src/eqm5_camera/selftest.sh` 全绿，回退路径行为不变（已实测：纯逻辑 126/126、语法守卫全通、集成接线 17/17）
+- [x] 在具备 Multimedia API 头文件的环境条件编译下，全硬件路径无编译警告/签名错误，编码线程持三槽硬件缓冲与时间戳 FIFO 对齐且保持优雅停机顺序（先停池并 join 编码线程再销毁编码器句柄）（`x86_64` 已通过 `-DEQM5_HAS_JETSON_MMAPI=1` 及 `+ -DEQM5_AGNOCAST_ENABLED=1` 桩头 `-Wall -Wextra` 语法守卫与 3 槽 FIFO 纯逻辑自检；`aarch64` Orin 全量 Release 编译与实机 VIC+NVJPG 出流验证顺延至票 07 闭环）

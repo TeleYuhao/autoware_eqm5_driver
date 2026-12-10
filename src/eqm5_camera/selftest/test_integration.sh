@@ -314,6 +314,38 @@ with open(os.path.join(dir_cam, 'scripts', 'rt_demote_watchdog.sh'), encoding='u
 check('不自建' in wd_sh or '调度继承' in wd_sh,
       'rt_demote_watchdog.sh 头注应准确说明防范实时调度继承残余（libgeccam 不自建 RT 线程）')
 
+# ---- compressed 链 VIC + NvJPEGEncoder::encodeFromFd 全硬件 DMA-BUF 编码守卫 ----
+check('NvJpegEncoder.h' in cmake_code and 'EQM5_HAS_JETSON_MMAPI=1' in cmake_code,
+      'CMakeLists.txt 应探测 NvJpegEncoder.h 并条件定义 EQM5_HAS_JETSON_MMAPI=1')
+check('NvJpegEncoder.cpp' not in cmake_code,
+      'CMakeLists.txt 不得重复编译 NvJpegEncoder.cpp（libjpegenc.so 已导出 NvJPEGEncoder 符号）')
+
+with open(os.path.join(dir_cam, 'src', 'mgr_camear.cpp'), encoding='utf-8') as f:
+    mgr_cpp = f.read()
+check('SetSkipCpuMap(true)' in mgr_cpp and 'UsesHwDmabuf' in mgr_cpp,
+      'CCameraMgr 应在 !use_raw 启用 HW DMABUF 编码路径时为 CV4l2Cam 设置 SetSkipCpuMap(true)')
+check(mgr_cpp.find('SetSkipCpuMap(true)') < mgr_cpp.find('m_pCameraBase->Init()'),
+      'SetSkipCpuMap(true) 必须在 m_pCameraBase->Init() 之前调用')
+
+with open(os.path.join(dir_cam, 'src', 'mgr_camear_jpegenc.cpp'), encoding='utf-8') as f:
+    jpeg_cpp = f.read()
+for token, desc in [
+    ('EQM5_HAS_JETSON_MMAPI', 'mgr_camear_jpegenc.cpp 应保留 EQM5_HAS_JETSON_MMAPI 条件编译边界'),
+    ('NVBUF_COLOR_FORMAT_YUV420', 'compressed 链硬件池应分配 NVBUF_COLOR_FORMAT_YUV420 表面'),
+    ('NvBufSurfTransformCompute_VIC', 'compressed 链应显式指定 VIC 计算后端做格式转换'),
+    ('NvBufSurf::NvTransform', 'compressed 链 Save() 应使用 NvBufSurf::NvTransform 同步离场转换'),
+    ('encodeFromFd', 'compressed 链编码线程应调用 NvJPEGEncoder::encodeFromFd 完成硬件编码'),
+    ('PublishDirect', 'compressed 链应通过 PublishDirect 直写发布缓冲'),
+]:
+    check(token in jpeg_cpp, desc)
+shutdown_idx = jpeg_cpp.find('CMgrCameraJpegEnc::shutdown()')
+shutdown_body = jpeg_cpp[shutdown_idx:] if shutdown_idx >= 0 else ''
+stop_pos = shutdown_body.find('m_pool.stop()')
+join_pos = shutdown_body.find('m_encThread.join()')
+destroy_pos = shutdown_body.find('destroyHandle()')
+check(0 <= stop_pos < join_pos < destroy_pos,
+      'CMgrCameraJpegEnc::shutdown 应严格遵循 m_pool.stop() -> m_encThread.join() -> destroyHandle() 停机顺序')
+
 # ---- bringup eqm5_all.launch.py ----
 br = load(os.path.join(ws, 'src', 'eqm5_sensors_bringup', 'launch', 'eqm5_all.launch.py'), 'bringup_launch')
 ld2 = br.generate_launch_description()

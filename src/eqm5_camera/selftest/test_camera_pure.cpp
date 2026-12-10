@@ -479,6 +479,92 @@ static void test_raw_vic_pipeline()
   }
 }
 
+static void test_jpeg_three_slot_pool_and_ts_fifo()
+{
+  using eqm5_camera::FramePool;
+
+  // 3 槽池 + 时间戳 FIFO 对齐 + 池满非阻塞丢帧
+  struct SlotStub {
+    struct timespec ts {};
+    unsigned char tag = 0;
+  };
+  std::vector<SlotStub> slots(3);
+  FramePool pool(3);
+  FakeDirectImagePub pub;
+
+  const struct timespec t0 {100, 1000};
+  const struct timespec t1 {100, 2000};
+  const struct timespec t2 {100, 3000};
+  const struct timespec t_drop {100, 3500};
+  const struct timespec t3 {100, 4000};
+
+  int s0 = pool.try_acquire();
+  int s1 = pool.try_acquire();
+  int s2 = pool.try_acquire();
+  CHECK(s0 >= 0 && s1 >= 0 && s2 >= 0);
+  CHECK(pool.try_acquire() == -1);  // 3 槽全忙：丢掉 t_drop，不阻塞采集线程
+  (void)t_drop;
+
+  slots[s0] = {t0, 0x10};
+  slots[s1] = {t1, 0x20};
+  slots[s2] = {t2, 0x30};
+  pool.submit(s0);
+  pool.submit(s1);
+  pool.submit(s2);
+
+  // 编码线程同序出队，回收 1 槽后再入 1 帧验证无时间戳错位
+  const int take0 = pool.take();
+  CHECK(take0 == s0);
+  CHECK(pub.PublishDirect(slots[take0].ts, 4, [&](unsigned char * dst, std::size_t) -> int {
+    dst[0] = slots[take0].tag;
+    return 1;
+  }));
+  CHECK(pub.last_ts.tv_nsec == 1000 && pub.last_payload[0] == 0x10);
+  pool.recycle(take0);
+
+  const int s3 = pool.try_acquire();
+  CHECK(s3 == take0);
+  slots[s3] = {t3, 0x40};
+  pool.submit(s3);
+
+  const int take1 = pool.take();
+  CHECK(take1 == s1);
+  CHECK(pub.PublishDirect(slots[take1].ts, 4, [&](unsigned char * dst, std::size_t) -> int {
+    dst[0] = slots[take1].tag;
+    return 1;
+  }));
+  CHECK(pub.last_ts.tv_nsec == 2000 && pub.last_payload[0] == 0x20);
+  pool.recycle(take1);
+
+  const int take2 = pool.take();
+  CHECK(take2 == s2);
+  CHECK(pub.PublishDirect(slots[take2].ts, 4, [&](unsigned char * dst, std::size_t) -> int {
+    dst[0] = slots[take2].tag;
+    return 1;
+  }));
+  CHECK(pub.last_ts.tv_nsec == 3000 && pub.last_payload[0] == 0x30);
+  pool.recycle(take2);
+
+  const int take3 = pool.take();
+  CHECK(take3 == s3);
+  CHECK(pub.PublishDirect(slots[take3].ts, 4, [&](unsigned char * dst, std::size_t) -> int {
+    dst[0] = slots[take3].tag;
+    return 1;
+  }));
+  CHECK(pub.last_ts.tv_nsec == 4000 && pub.last_payload[0] == 0x40);
+  pool.recycle(take3);
+  CHECK(pub.publish_count == 4);
+
+  // 优雅停机语义：stop() 后在途待编槽不再被消费
+  const int inflight = pool.try_acquire();
+  CHECK(inflight >= 0);
+  slots[inflight] = {{200, 999}, 0x55};
+  pool.submit(inflight);
+  pool.stop();
+  CHECK(pool.take() == -1);
+  CHECK(pub.publish_count == 4);
+}
+
 int main(int argc, char ** argv)
 {
   if (argc < 2) {
@@ -496,6 +582,7 @@ int main(int argc, char ** argv)
   test_intrinsics();
   test_image_pub_contract();
   test_raw_vic_pipeline();
+  test_jpeg_three_slot_pool_and_ts_fifo();
 
   std::printf("eqm5_camera selftest: %d/%d 项通过\n", g_total - g_failed, g_total);
   return g_failed == 0 ? 0 : 1;
