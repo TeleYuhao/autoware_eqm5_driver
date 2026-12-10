@@ -68,8 +68,8 @@ def generate_launch_description():
             get_package_share_directory('eqm5_ins570d'), 'tools', 'timesync_gate.sh')
     except PackageNotFoundError:
         gate_script = 'timesync_gate.sh'
-    # SDK RT 线程降级守卫(2026-11-11): libgeccam 内部 20+ SCHED_RR 90 线程
-    # 实车实证饿死整机普通调度,守卫每 2s 把进程内 RR/FIFO 线程降为 SCHED_OTHER
+    # RT 兜底守卫（rt_watchdog）：定期将相机进程内残余 SCHED_RR/SCHED_FIFO 线程降为 SCHED_OTHER，
+    # 防范旧二进制或外部环境导致的实时调度继承饿死（现行 libgeccam 本身不自建 RT 线程）
     rt_watchdog = os.path.join(
         get_package_share_directory('eqm5_camera'), 'scripts', 'rt_demote_watchdog.sh')
 
@@ -94,8 +94,9 @@ def generate_launch_description():
         DeclareLaunchArgument('gate_threshold_ms', default_value='200',
                               description='授时门收敛阈值 ms（与 INS sync_step_threshold_ms 对齐）'),
         DeclareLaunchArgument('rt_watchdog', default_value='true',
-                              description='SDK RT 线程降级守卫(libgeccam 的 RR90 线程会饿死整机调度,'
-                                          '见 scripts/rt_demote_watchdog.sh 头注);设 EQM5_CAMERA_RT_PRIO 时守卫自动退避'),
+                              description='RT 兜底守卫：定期降级进程内残余 SCHED_RR/SCHED_FIFO 线程以防范'
+                                          '旧二进制或外部环境的实时调度继承饿死（libgeccam 本身不自建 RT 线程，'
+                                          '见 scripts/rt_demote_watchdog.sh 头注）；设 EQM5_CAMERA_RT_PRIO 时自动退避'),
         DeclareLaunchArgument('config_path', default_value='',
                               description='设备配置 json 路径（空=包内缺省 hb_j5dev.json，'
                                           '12-07 起默认 trigger_mode=0 自由运行，授时链优先；'

@@ -1,15 +1,16 @@
 #!/bin/bash
-# EQM5 相机 SDK RT 线程降级守卫(2026-11-11 实车实证引入)
+# EQM5 相机 RT 兜底守卫（rt_watchdog，2026-11-11 实车实证引入，2026-11-13 静态审计修正归因）
 #
-# 背景: libgeccam SDK 内部拉起 20+ 个 SCHED_RR 90 线程(sen0..7/recv*/dq*/tev/gc),
-#   单进程独占整机实时调度,普通进程(雷达驱动/DDS/感知容器)被饿成突发式成批调度:
-#   rear 雷达 4.2Hz、concat 1.4Hz、负载 62~85 而 idle 仍剩 —— 是排队不是算力。
-#   源码侧已去掉自家线程 RT(tztek_camera_node.cpp / v4l2cam.cpp,
-#   EQM5_CAMERA_RT_PRIO 可选恢复),SDK .so 内部线程只能运行时降。
+# 背景: 静态符号审计证实，现行 libgeccam SDK 本身不自建 RT 线程（无 sched_setscheduler /
+#   pthread_setschedparam 导入）。旧版 SCHED_RR 90 饿死事故（rear 雷达 4.2Hz、concat 1.4Hz、
+#   负载 62~85 而 idle 仍剩）源于旧主线程设置 SCHED_RR 90 后 POSIX 默认 PTHREAD_INHERIT_SCHED
+#   将该策略遗传给 SDK 创建的 20+ 个工作线程（sen0..7/recv*/dq*/tev/gc）。
+#   源码侧默认已改回 SCHED_OTHER（tztek_camera_node.cpp / v4l2cam.cpp，EQM5_CAMERA_RT_PRIO
+#   可选恢复），本守卫作为安全网持续运行，防范旧二进制或外部环境导致的实时调度继承残余。
 #
-# 行为: 找到 tztek_camera_node 进程(最多等 30s 等其启动),每 2s 把进程内
-#   所有 RR/FIFO 线程降为 SCHED_OTHER;进程退出则守卫退出。
-#   设了 EQM5_CAMERA_RT_PRIO(显式要 RT)时本守卫直接退出不干预。
+# 行为: 找到相机节点进程（最多等 30s 等其启动），每 2s 把进程内
+#   残余 SCHED_RR/SCHED_FIFO 线程降级为 SCHED_OTHER；进程退出则守卫退出。
+#   设了 EQM5_CAMERA_RT_PRIO（显式需要 RT）时本守卫直接退出不干预。
 set -u
 
 [ -n "${EQM5_CAMERA_RT_PRIO:-}" ] && exit 0
@@ -17,7 +18,7 @@ set -u
 pid=""
 for _ in $(seq 1 15); do
   # comm 会被截断到 15 字符(tztek_camera_no),必须按完整命令行匹配
-  pid=$(pgrep -f "lib/eqm5_camera/tztek_camera_node" | head -1)
+  pid=$(pgrep -f "lib/eqm5_camera/tztek_camera_" | head -1)
   [ -n "$pid" ] && break
   sleep 2
 done

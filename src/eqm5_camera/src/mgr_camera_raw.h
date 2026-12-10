@@ -38,10 +38,10 @@ public:
   bool Init();     // 分配帧池、启动发布线程
   bool Release();  // 停发布线程并释放
 
-  /* 采集回调线程调用：限流后 YUY2→I420 拷入帧池，入队待发布 */
+  /* 采集回调线程调用：限流后 YUY2→I420 拷入帧池，入队待发布（预留 dmabuff_fd 供后续 VIC 路径使用） */
   bool Save(
     int n_chan, struct timespec st_time, int n_width, int n_height,
-    unsigned char * p_data, int n_datalen);
+    unsigned char * p_data, int n_datalen, int dmabuff_fd = -1);
 
 private:
   void PubRoutine();  // 发布线程主体：出队 → I420→rgb8 → 发布
@@ -63,7 +63,6 @@ private:
   std::vector<RawSlot> m_pool;    ///< 预分配帧池（固定 2 槽，采集线程内不做内存分配）
   std::deque<int> m_qReady;       ///< 待发布槽位索引
   std::vector<int> m_qFree;       ///< 空闲槽位索引
-  std::vector<unsigned char> m_pRgb;  ///< 发布线程的 rgb8 输出缓冲（w*h*3）
   std::mutex m_mutex;
   std::condition_variable m_cv;
   std::atomic<bool> m_bRun{false};

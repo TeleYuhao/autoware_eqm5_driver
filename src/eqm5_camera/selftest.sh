@@ -32,17 +32,21 @@ else
     echo "  [SKIP] 非 git 工作区，跳过树清洁守卫"
 fi
 
-echo "== 口径 lint（GLOSSARY _Avoid_ 词 + 退役包名，retro-20261108 #2） =="
+echo "== 口径 lint（GLOSSARY _Avoid_ 词 + 退役包名 + RT 归因口径，retro-20261108 #2） =="
 # 只扫 authored 代码（sdk/ 是 vendor 拷贝不动；start_all_sensors 在对照表/ADR 里是合法历史引用，不进 lint）
-LINT_HITS="$(grep -rn "通道号\|eqm5_bringup" \
-    "$DIR/src" "$DIR/include" "$DIR/launch" \
+LINT_HITS="$(grep -rn "通道号\|eqm5_bringup\|压制 SDK 内部 RT 线程" \
+    "$DIR/src" "$DIR/include" "$DIR/launch" "$DIR/scripts" "$DIR/README.md" \
     "$WS_ROOT/src/eqm5_sensors_bringup/launch" "$WS_ROOT/src/eqm5_ins570d/CMakeLists.txt" 2>/dev/null || true)"
-if [ -z "$LINT_HITS" ]; then
-    echo "  [OK]   无 _Avoid_ 词/退役包名残引"
+RT_DRIFT_HITS="$(grep -rnE "libgeccam.*(内部|拉起|写死|自建).*(RR|FIFO|RT)" \
+    "$DIR/src" "$DIR/include" "$DIR/launch" "$DIR/scripts" "$DIR/README.md" 2>/dev/null \
+    | grep -v "不自建" || true)"
+if [ -z "$LINT_HITS" ] && [ -z "$RT_DRIFT_HITS" ]; then
+    echo "  [OK]   无 _Avoid_ 词/退役包名/过时 RT 归因残引"
 else
     FAIL=$((FAIL+1))
     echo "  [FAIL] 口径残引（改用 GLOSSARY 口径或现行包名）："
     echo "$LINT_HITS" | head -5
+    echo "$RT_DRIFT_HITS" | head -5
 fi
 
 echo "== 编译纯逻辑自检 =="

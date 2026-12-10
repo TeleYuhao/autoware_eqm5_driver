@@ -21,6 +21,7 @@ if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
 endif()
 
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 
@@ -65,7 +66,7 @@ else()
   set(JPEGENC_LIB "${SDK_DIR}/lib/libjpegenc.so")
 endif()
 
-add_executable(tztek_camera_node
+add_library(tztek_camera_component SHARED
   src/tztek_camera_node.cpp
   src/camera_publish.cpp
   src/mgr_camear.cpp
@@ -75,15 +76,15 @@ add_executable(tztek_camera_node
   src/NvBufSurface.cpp
 )
 
-target_include_directories(tztek_camera_node PRIVATE
+target_include_directories(tztek_camera_component PRIVATE
   include
   include/eqm5_camera
   src
   "${SDK_DIR}/inc"
   "${SDK_DIR}/inc/libyuv"
 )
-target_compile_definitions(tztek_camera_node PRIVATE TZTEK_V4L2_DMA)
-target_compile_options(tztek_camera_node PRIVATE -Wall -Wextra)
+target_compile_definitions(tztek_camera_component PRIVATE TZTEK_V4L2_DMA)
+target_compile_options(tztek_camera_component PRIVATE -Wall -Wextra)
 
 # Jetson NvBuf 多媒体库：TZTEK 宿主系统在 .../tegra/，clean JetPack 容器镜像
 # （autoware-dev:clean-jp62）在 .../nvidia/（ADR-0002 容器化），两处候选都找
@@ -95,7 +96,7 @@ if(NOT NVBUFSURFACE_LIB OR NOT NVBUFSURFTRANSFORM_LIB)
   message(FATAL_ERROR "未找到 Jetson NvBuf 库（tegra/ 与 nvidia/ 目录均无, JetPack 多媒体层缺失?）")
 endif()
 
-target_link_libraries(tztek_camera_node
+target_link_libraries(tztek_camera_component
   "${SDK_DIR}/lib/libgeaccam.so"
   "${SDK_DIR}/lib/libyuv.so"
   "${JPEGENC_LIB}"
@@ -103,25 +104,62 @@ target_link_libraries(tztek_camera_node
   "${NVBUFSURFACE_LIB}"
   "${NVBUFSURFTRANSFORM_LIB}"
 )
-ament_target_dependencies(tztek_camera_node rclcpp sensor_msgs ament_index_cpp)
+ament_target_dependencies(tztek_camera_component
+  rclcpp rclcpp_components sensor_msgs ament_index_cpp)
 if(EQM5_AGNOCAST)
-  target_compile_definitions(tztek_camera_node PRIVATE EQM5_AGNOCAST_ENABLED=1)
+  target_compile_definitions(tztek_camera_component PRIVATE EQM5_AGNOCAST_ENABLED=1)
 endif()
 
-# 运行期库解析：安装树内相对路径（lib/eqm5_camera → share/eqm5_camera/sdk），
+# 组件注册：兼容独立容器或后续按需迁入 Agnocast 容器（严禁与下游 pointcloud_container 混装）
+rclcpp_components_register_node(tztek_camera_component
+  PLUGIN "eqm5_camera::TztekCameraNode"
+  EXECUTABLE tztek_camera_component_node
+)
+
+# 保留独立可执行入口（带 SDK stdout 重定向与启动期硬件初始化退出码检查）
+add_executable(tztek_camera_node
+  src/tztek_camera_node_main.cpp
+)
+target_include_directories(tztek_camera_node PRIVATE
+  include
+  include/eqm5_camera
+  src
+  "${SDK_DIR}/inc"
+)
+target_compile_definitions(tztek_camera_node PRIVATE TZTEK_V4L2_DMA)
+target_compile_options(tztek_camera_node PRIVATE -Wall -Wextra)
+target_link_libraries(tztek_camera_node tztek_camera_component)
+ament_target_dependencies(tztek_camera_node rclcpp sensor_msgs)
+
+# 运行期库解析：安装树内相对路径（lib/ → share/eqm5_camera/sdk 与 lib/eqm5_camera/ → share/eqm5_camera/sdk），
 # dlopen（sensorlib/codec）同时由 launch 注入 LD_LIBRARY_PATH 兜底，二者都不碰 /usr/lib
-set(SDK_INSTALL_RPATH
+set(SDK_LIB_INSTALL_RPATH
   "$ORIGIN"
+  "$ORIGIN/../share/${PROJECT_NAME}/sdk/lib"
+  "$ORIGIN/../share/${PROJECT_NAME}/sdk/lib/sensorlib")
+set(SDK_EXEC_INSTALL_RPATH
+  "$ORIGIN"
+  "$ORIGIN/.."
   "$ORIGIN/../../share/${PROJECT_NAME}/sdk/lib"
   "$ORIGIN/../../share/${PROJECT_NAME}/sdk/lib/sensorlib")
 if(CODEC_DIR)
-  list(APPEND SDK_INSTALL_RPATH "$ORIGIN/../../share/${PROJECT_NAME}/sdk/lib/codec_so/${CODEC_DIR}")
+  list(APPEND SDK_LIB_INSTALL_RPATH "$ORIGIN/../share/${PROJECT_NAME}/sdk/lib/codec_so/${CODEC_DIR}")
+  list(APPEND SDK_EXEC_INSTALL_RPATH "$ORIGIN/../../share/${PROJECT_NAME}/sdk/lib/codec_so/${CODEC_DIR}")
 endif()
+set_target_properties(tztek_camera_component PROPERTIES
+  INSTALL_RPATH "${SDK_LIB_INSTALL_RPATH}"
+  BUILD_RPATH "${SDK_DIR}/lib;${SDK_DIR}/lib/sensorlib"
+)
 set_target_properties(tztek_camera_node PROPERTIES
-  INSTALL_RPATH "${SDK_INSTALL_RPATH}"
+  INSTALL_RPATH "${SDK_EXEC_INSTALL_RPATH}"
   BUILD_RPATH "${SDK_DIR}/lib;${SDK_DIR}/lib/sensorlib"
 )
 
+install(TARGETS tztek_camera_component
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
+)
 install(TARGETS tztek_camera_node DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY sdk/lib DESTINATION share/${PROJECT_NAME}/sdk)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})

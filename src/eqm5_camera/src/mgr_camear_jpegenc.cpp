@@ -118,10 +118,11 @@ void CMgrCameraJpegEnc::shutdown()
  */
 bool CMgrCameraJpegEnc::Save(
   int n_chan, struct timespec st_time, int n_width, int n_height,
-  unsigned char * p_data, int n_datalen)
+  unsigned char * p_data, int n_datalen, int dmabuff_fd)
 {
   (void)n_chan;
   (void)n_datalen;
+  (void)dmabuff_fd;
   if (p_data == nullptr) {
     return false;
   }

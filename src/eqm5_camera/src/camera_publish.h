@@ -5,17 +5,19 @@
  * 与旧 ros2_demo 的差异：发布器不再是独立 rclcpp::Node（旧设计 7 路各挂一个
  * Node 是为防节点重名互顶，单节点化后消失），统一挂在 tztek_camera_node 上。
  * camera_info 与图像同一时间戳、先发 info 后发图；内参表见 include/eqm5_camera/
- * camera_intrinsics.h（pipeid↔camera_0N 映射未实证，上车须遮挡验证）。
+ * camera_intrinsics.h。
+ * DDS 路径通过 std::unique_ptr 构造并移动发布最终消息，消除栈消息拷贝。
  */
+#include <cstddef>
 #include <ctime>
 #include <memory>
 #include <string>
 
 #include "image_publisher_base.h"
 #include "rclcpp/rclcpp.hpp"
-#include "sensor_msgs/msg/image.hpp"
-#include "sensor_msgs/msg/compressed_image.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
+#include "sensor_msgs/msg/compressed_image.hpp"
+#include "sensor_msgs/msg/image.hpp"
 
 namespace eqm5_camera
 {
@@ -38,6 +40,22 @@ struct PublisherQos
   }
 };
 
+/// camera_info 构建与 DDS 发布者创建（DDS 与 agnocast 路径共用）
+bool setup_camera_info(
+  const rclcpp::Node::SharedPtr & node, int cam_idx, const std::string & info_topic,
+  int width, int height, const PublisherQos & qos,
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr & info_pub,
+  sensor_msgs::msg::CameraInfo & info, std::string & frame_id, const char * chain_tag);
+
+/// 填充 CompressedImage 元数据（不含 data 载荷）
+void populate_compressed_image_metadata(
+  sensor_msgs::msg::CompressedImage & msg, struct timespec st_time, const std::string & frame_id);
+
+/// 填充 raw rgb8 Image 元数据（不含 data 载荷）
+void populate_raw_image_metadata(
+  sensor_msgs::msg::Image & msg, struct timespec st_time, const std::string & frame_id,
+  int width, int height);
+
 /// 压缩链发布器：<base>/image/compressed + <base>/camera_info
 class CompressedImagePublisher : public IImagePub
 {
@@ -48,7 +66,8 @@ public:
     rclcpp::Node::SharedPtr node, const std::string & topic, int cam_idx,
     int width, int height, const PublisherQos & qos, long long stamp_offset_ns);
 
-  bool Publisher(struct timespec st_time, const unsigned char * data, int data_len) override;
+  bool PublishDirect(
+    struct timespec st_time, std::size_t alloc_bytes, const FillFn & fill_fn) override;
 
 private:
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr pub_;
@@ -68,7 +87,8 @@ public:
     rclcpp::Node::SharedPtr node, const std::string & topic, int cam_idx,
     int width, int height, const PublisherQos & qos, long long stamp_offset_ns);
 
-  bool Publisher(struct timespec st_time, const unsigned char * data, int data_len) override;
+  bool PublishDirect(
+    struct timespec st_time, std::size_t alloc_bytes, const FillFn & fill_fn) override;
 
 private:
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr pub_;

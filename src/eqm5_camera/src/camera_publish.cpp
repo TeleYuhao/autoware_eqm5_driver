@@ -1,6 +1,6 @@
 #include "camera_publish.h"
 
-#include <cstring>
+#include <utility>
 
 #include "eqm5_camera/camera_intrinsics.h"
 #include "eqm5_camera/camera_naming.h"
@@ -9,21 +9,15 @@
 namespace eqm5_camera
 {
 
-namespace
-{
-
-/*
- * camera_info 构建与发布者创建（压缩/raw 两链共用）。
- * k/r 是定长数组（不能用 assign），d 是 vector；p 留空（未矫正图，
- * 消费方按 K/D 投影，Autoware 侧配 point_project_to_unrectified_image=true）。
- * 返回 false 表示 camera_info 禁用（内参超表/话题名畸形），图像链不受影响。
- */
 bool setup_camera_info(
   const rclcpp::Node::SharedPtr & node, int cam_idx, const std::string & info_topic,
   int width, int height, const PublisherQos & qos,
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr & info_pub,
   sensor_msgs::msg::CameraInfo & info, std::string & frame_id, const char * chain_tag)
 {
+  if (!node) {
+    return false;
+  }
   if (cam_idx < 0 ||
       cam_idx >= static_cast<int>(sizeof(g_CamIntrinsics) / sizeof(g_CamIntrinsics[0])))
   {
@@ -59,7 +53,28 @@ bool setup_camera_info(
   return true;
 }
 
-}  // namespace
+void populate_compressed_image_metadata(
+  sensor_msgs::msg::CompressedImage & msg, struct timespec st_time, const std::string & frame_id)
+{
+  msg.header.stamp.sec = st_time.tv_sec;
+  msg.header.stamp.nanosec = st_time.tv_nsec;
+  msg.header.frame_id = frame_id;
+  msg.format = "jpeg";
+}
+
+void populate_raw_image_metadata(
+  sensor_msgs::msg::Image & msg, struct timespec st_time, const std::string & frame_id,
+  int width, int height)
+{
+  msg.header.stamp.sec = st_time.tv_sec;
+  msg.header.stamp.nanosec = st_time.tv_nsec;
+  msg.header.frame_id = frame_id;
+  msg.height = static_cast<uint32_t>(height);
+  msg.width = static_cast<uint32_t>(width);
+  msg.encoding = "rgb8";  // 与感知直喂契约一致，消费端零改动
+  msg.is_bigendian = false;
+  msg.step = static_cast<uint32_t>(width) * 3;
+}
 
 // ---------------------------------------------------------------- 压缩链
 
@@ -74,30 +89,33 @@ CompressedImagePublisher::CompressedImagePublisher(
     width, height, qos, info_pub_, info_, frame_id_, "compressed");
 }
 
-bool CompressedImagePublisher::Publisher(
-  struct timespec st_time, const unsigned char * data, int data_len)
+bool CompressedImagePublisher::PublishDirect(
+  struct timespec st_time, std::size_t alloc_bytes, const FillFn & fill_fn)
 {
-  if (data == nullptr || data_len <= 0) {
+  if (alloc_bytes == 0 || !fill_fn) {
     return false;
   }
 
   // 时间戳常数补偿（stamp_offset.h；缺省 0 不改变行为）
   st_time = apply_stamp_offset(st_time, offset_ns_);
 
-  sensor_msgs::msg::CompressedImage msg;
-  msg.header.stamp.sec = st_time.tv_sec;        // 设备采集时间
-  msg.header.stamp.nanosec = st_time.tv_nsec;
-  msg.header.frame_id = frame_id_;              // camera_0N_optical_link
-  msg.format = "jpeg";
-  msg.data.resize(static_cast<size_t>(data_len));
-  std::memcpy(msg.data.data(), data, msg.data.size());
+  auto msg = std::make_unique<sensor_msgs::msg::CompressedImage>();
+  populate_compressed_image_metadata(*msg, st_time, frame_id_);
+  msg->data.resize(alloc_bytes);
+  const int written = fill_fn(msg->data.data(), alloc_bytes);
+  if (written <= 0 || static_cast<std::size_t>(written) > alloc_bytes) {
+    return false;
+  }
+  if (static_cast<std::size_t>(written) != alloc_bytes) {
+    msg->data.resize(static_cast<std::size_t>(written));
+  }
 
-  // camera_info 与图像同一时间戳，先发 info 后发 image
+  // camera_info 与图像同一时间戳，先发 info 后移动发布 image（unique_ptr 零额外拷贝）
   if (info_pub_) {
-    info_.header.stamp = msg.header.stamp;
+    info_.header.stamp = msg->header.stamp;
     info_pub_->publish(info_);
   }
-  pub_->publish(msg);
+  pub_->publish(std::move(msg));
   return true;
 }
 
@@ -115,32 +133,31 @@ RawImagePublisher::RawImagePublisher(
     width, height, qos, info_pub_, info_, frame_id_, "raw");
 }
 
-bool RawImagePublisher::Publisher(
-  struct timespec st_time, const unsigned char * data, int data_len)
+bool RawImagePublisher::PublishDirect(
+  struct timespec st_time, std::size_t alloc_bytes, const FillFn & fill_fn)
 {
-  if (data == nullptr || data_len <= 0) {
+  if (alloc_bytes == 0 || !fill_fn) {
     return false;
   }
 
   st_time = apply_stamp_offset(st_time, offset_ns_);
 
-  sensor_msgs::msg::Image msg;
-  msg.header.stamp.sec = st_time.tv_sec;
-  msg.header.stamp.nanosec = st_time.tv_nsec;
-  msg.header.frame_id = frame_id_;
-  msg.height = static_cast<uint32_t>(height_);
-  msg.width = static_cast<uint32_t>(width_);
-  msg.encoding = "rgb8";              // 与现解压链喂给模型的编码一致，消费端零改动
-  msg.is_bigendian = false;
-  msg.step = static_cast<uint32_t>(width_) * 3;
-  msg.data.resize(static_cast<size_t>(data_len));
-  std::memcpy(msg.data.data(), data, msg.data.size());
+  auto msg = std::make_unique<sensor_msgs::msg::Image>();
+  populate_raw_image_metadata(*msg, st_time, frame_id_, width_, height_);
+  msg->data.resize(alloc_bytes);
+  const int written = fill_fn(msg->data.data(), alloc_bytes);
+  if (written <= 0 || static_cast<std::size_t>(written) > alloc_bytes) {
+    return false;
+  }
+  if (static_cast<std::size_t>(written) != alloc_bytes) {
+    msg->data.resize(static_cast<std::size_t>(written));
+  }
 
   if (info_pub_) {
-    info_.header.stamp = msg.header.stamp;
+    info_.header.stamp = msg->header.stamp;
     info_pub_->publish(info_);
   }
-  pub_->publish(msg);
+  pub_->publish(std::move(msg));
   return true;
 }
 
