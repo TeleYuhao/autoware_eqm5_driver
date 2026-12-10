@@ -2,10 +2,16 @@
 # =============================================================================
 # EQM5 全传感器录包脚本
 #
-# 用法:
-#   ./tools/ops/rosbag_record.sh                    # 录到 bags/eqm5_<时间戳>, Ctrl+C 停止
-#   ./tools/ops/rosbag_record.sh /media/ssd/demo    # 指定输出目录
+# 用法(宿主机/容器内同一条命令, 自动识别上下文):
+#   ./tools/ops/rosbag_record.sh                    # 全量 26 话题, 录到 bags/eqm5_<时间戳>, Ctrl+C 停止
 #   ./tools/ops/rosbag_record.sh auto 600           # 自动命名, 录 600 秒自动停止
+#   ./tools/ops/rosbag_record.sh auto 600 --core    # 仅回放测试必需话题(激光/IMU/GNSS/底盘), 不含相机毫米波
+#   ./tools/ops/rosbag_record.sh /dir               # 自定义输出目录(按容器内路径解释)
+#
+# 2026-11-11 起全栈运行在 autoware-eqm5 容器内, 宿主机侧 DDS 收不到容器数据
+# (11-09 实测 host 侧 hz=0), 录包必须容器内执行 —— 宿主机跑本脚本自动转发进容器。
+# 回放测试验收: bag 里至少要有 4×lidar + imu×2 + gnss/fix + heading + /actuator;
+# 相机链未起时 7 路 compressed 自动缺席(0 条), 不影响回放感知/定位链。
 #
 # 录制内容(26 个话题):
 #   4× 激光雷达 pointcloud_raw_ex(Autoware 预处理输入)
@@ -20,15 +26,28 @@
 #   录完核对 bag info 各路 count/duration: lidar/camera 应 ≥9Hz, 明显偏低即丢帧
 #
 # 说明:
-#   - mcap 存储(单文件, 车机已装插件), 512MB 写盘缓冲, 4GB 自动分片
+#   - mcap 存储(单文件, 车机已装插件), 写盘缓冲 512MiB, 4GB 自动分片
+#     (11-11 修正: 原 --max-cache-size 512 在 humble rosbag2 里是 512 字节而非 512MB,
+#      该参数只认字节不带后缀; 536870912 = 512MiB, 双缓冲最坏占 1GiB 内存)
 #   - 回放: ros2 bag play <目录>;  mcap 也可用 PlotJuggler/Fox 直接打开
 #   - QoS 自适应: rosbag2 按发布端 QoS 订阅, BEST_EFFORT/transient_local 均可录
 # =============================================================================
 set -u
 
+# ---- 宿主机侧: 自动转发进容器 (-t 分配 tty, 保证 Ctrl+C 能传到录包器优雅 finalize) ----
+if [ ! -d /home/eqm5/driver/install ]; then
+    if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx autoware-eqm5; then
+        echo "ERROR: 不在容器内且 autoware-eqm5 容器未运行, 无法录包"
+        exit 1
+    fi
+    echo "宿主机侧: 转发进容器执行..."
+    exec docker exec -t autoware-eqm5 bash /home/eqm5/driver/tools/ops/rosbag_record.sh "$@"
+fi
+
 WS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BAG_DIR="${1:-auto}"
 DURATION="${2:-0}"   # 秒; 0 = 录到 Ctrl+C
+GROUP="${3:-}"       # --core = 仅回放测试必需话题
 
 if [ "$BAG_DIR" = "auto" ]; then
     BAG_DIR="$WS_DIR/bags/eqm5_$(date +%Y%m%d_%H%M%S)"
@@ -65,7 +84,7 @@ if [ -n "$MISSING_PKGS" ]; then
     exit 1
 fi
 
-TOPICS=(
+CORE_TOPICS=(
     /sensing/lidar/front/pointcloud_raw_ex
     /sensing/lidar/rear/pointcloud_raw_ex
     /sensing/lidar/left/pointcloud_raw_ex
@@ -73,9 +92,13 @@ TOPICS=(
     /sensing/imu/imu_data
     /sensing/imu/twist
     /sensing/gnss/fix
-    /sensing/gnss/heading_deg
     /ins570d/heading_deg   # ins570d_node 用相对名发布, 未重映射(README 待修项); /sensing/gnss/heading_deg 实录 0 条
     /actuator
+)
+
+FULL_TOPICS=(
+    "${CORE_TOPICS[@]}"
+    /sensing/gnss/heading_deg
     /sensing/radar/front/objects
     /sensing/radar/rear/objects
     /sensing/radar/can_raw
@@ -94,6 +117,12 @@ TOPICS=(
     /sensing/camera/camera_06/camera_info
 )
 
+if [ "$GROUP" = "--core" ]; then
+    TOPICS=("${CORE_TOPICS[@]}")
+else
+    TOPICS=("${FULL_TOPICS[@]}")
+fi
+
 echo "输出: $BAG_DIR  (mcap, 4GB 分片)"
 echo "话题: ${#TOPICS[@]} 个; Ctrl+C 优雅停止并 finalize"
 [ "$DURATION" != "0" ] && echo "时长: ${DURATION}s 后自动停止"
@@ -101,11 +130,11 @@ echo "话题: ${#TOPICS[@]} 个; Ctrl+C 优雅停止并 finalize"
 if [ "$DURATION" != "0" ]; then
     timeout --signal=INT "$DURATION" \
         ros2 bag record -o "$BAG_DIR" -s mcap \
-            --max-cache-size 512 --max-bag-size $((4 * 1024 * 1024 * 1024)) \
+            --max-cache-size 536870912 --max-bag-size $((4 * 1024 * 1024 * 1024)) \
             "${TOPICS[@]}" < /dev/null
 else
     ros2 bag record -o "$BAG_DIR" -s mcap \
-        --max-cache-size 512 --max-bag-size $((4 * 1024 * 1024 * 1024)) \
+        --max-cache-size 536870912 --max-bag-size $((4 * 1024 * 1024 * 1024)) \
         "${TOPICS[@]}" < /dev/null
 fi
 rc=$?
