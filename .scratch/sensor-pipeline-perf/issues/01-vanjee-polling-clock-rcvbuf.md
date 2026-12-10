@@ -4,7 +4,7 @@
 
 **Blocked by:** None（can start immediately）
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] `TestUdp` 单元测试验证可配置的 `polling_interval_ms` 生效，且空包等待下 `unsubscribe()` 在单个轮询窗口上界内优雅返回
 - [x] 组件参数加载验证四台雷达的生产配置均正确解析出 `50 ms` 轮询间隔与 `8 MB` 接收缓冲，并行停止多实例时总耗时不随路数线性叠加

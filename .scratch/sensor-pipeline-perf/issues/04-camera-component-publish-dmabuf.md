@@ -4,8 +4,8 @@
 
 **Blocked by:** None（can start immediately）
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `eqm5_camera` 节点支持以组件与独立可执行双形态编译注册，启动接线结构断言通过，且 `rt_watchdog` 口径与 `GLOSSARY.md` 一致
-- [ ] 发布层不再持有中间图像拷贝缓冲，DDS 路径按 `unique_ptr` 发布，启用 `EQM5_AGNOCAST=1` 时七路相机的 `camera_info` 与图像保持同戳 1:1 DDS 发布（语法与结构自检通过）
-- [ ] `bash src/eqm5_camera/selftest.sh` 在 `x86_64` 开发机全部通过（树清洁、口径 lint、纯逻辑、ROS 语法守卫、集成接线）
+- [x] `eqm5_camera` 节点支持以组件与独立可执行双形态编译注册，启动接线结构断言通过，且 `rt_watchdog` 口径与 `GLOSSARY.md` 一致
+- [x] 发布层不再持有中间图像拷贝缓冲，DDS 路径按 `unique_ptr` 发布，启用 `EQM5_AGNOCAST=1` 时七路相机的 `camera_info` 与图像保持同戳 1:1 DDS 发布（语法与结构自检通过）
+- [x] `bash src/eqm5_camera/selftest.sh` 在 `x86_64` 开发机全部通过（树清洁、口径 lint、纯逻辑 107/107、ROS 语法守卫含 `EQM5_AGNOCAST_ENABLED=1`、集成接线 17/17；注：`aarch64` Orin 全量 Release 编译与 `libyuv` 字节序守卫仅限车机执行，已顺延至票 07 闭环验收）
