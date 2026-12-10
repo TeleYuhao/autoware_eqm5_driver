@@ -85,6 +85,10 @@ TEST(VanjeeRosWrapperTest, ProductionConfigsParse50msPollingAnd8MbBuffer)
     EXPECT_EQ(frame_id, c.expected_frame_id) << c.yaml;
     EXPECT_EQ(cfg.polling_interval_ms, 50) << c.yaml;
     EXPECT_EQ(cfg.udp_socket_receive_buffer_size_bytes, 8'000'000u) << c.yaml;
+    EXPECT_FALSE(node->declare_parameter<bool>("publish.aw_points", true)) << c.yaml;
+    EXPECT_FALSE(node->declare_parameter<bool>("publish.aw_points_ex", true)) << c.yaml;
+    EXPECT_FALSE(node->declare_parameter<bool>("publish.pointcloud_raw", true)) << c.yaml;
+    EXPECT_FALSE(node->declare_parameter<bool>("publish.packets", true)) << c.yaml;
     EXPECT_FALSE(node->declare_parameter<bool>("publish.debug", true)) << c.yaml;
 
     if (c.model == SensorModel::VANJEE_750) {
@@ -556,6 +560,410 @@ TEST(VanjeeRosWrapperTest, KernelTimestampUsedForPacketsCloudAndScaleGate)
   }
 
   ctx->shutdown("test done");
+}
+
+TEST(VanjeeRosWrapperTest, ProductionConfigSuppressesOptionalTopicsInGraph)
+{
+  auto ctx = std::make_shared<rclcpp::Context>();
+  ctx->init(0, nullptr);
+
+  const std::string yaml_path = config_dir() + "/Vanjee750_left.param.yaml";
+  rclcpp::NodeOptions opts;
+  opts.context(ctx);
+  opts.arguments({"--ros-args", "--params-file", yaml_path, "-r", "__node:=vanjee_prod_graph"});
+  // 离线模式避免在本机绑定实车 IP 192.168.10.88，仅测发布开关与 ROS 图广告行为
+  opts.parameter_overrides({{"launch_hw", false}});
+  auto wrapper = std::make_shared<VanjeeRosWrapper>(opts);
+
+  EXPECT_EQ(wrapper->count_publishers("vanjee_points"), 1u);
+  EXPECT_EQ(wrapper->count_publishers("aw_points"), 0u);
+  EXPECT_EQ(wrapper->count_publishers("aw_points_ex"), 0u);
+  EXPECT_EQ(wrapper->count_publishers("pointcloud_raw"), 0u);
+  EXPECT_EQ(wrapper->count_publishers("vanjee_packets"), 0u);
+  EXPECT_EQ(wrapper->count_publishers("debug/receive_duration_ms"), 0u);
+
+  ctx->shutdown("test done");
+}
+
+TEST(VanjeeRosWrapperTest, SubscriptionGatingCoversIntraProcessAndDdsSubscribers)
+{
+  auto ctx = std::make_shared<rclcpp::Context>();
+  ctx->init(0, nullptr);
+
+  // 1) PointCloudPublisher 抽象接口：零订阅拦截 + 进程内订阅计数识别
+  {
+    rclcpp::NodeOptions pub_opts;
+    pub_opts.context(ctx).use_intra_process_comms(true);
+    auto pub_node = std::make_shared<rclcpp::Node>("pc_pub_gate_node", pub_opts);
+    auto pc_pub = make_vanjee_points_publisher(pub_node.get(), "test_gate_points", rclcpp::SensorDataQoS());
+
+    EXPECT_EQ(pc_pub->get_subscription_count(), 0u);
+    EXPECT_EQ(pc_pub->get_intra_process_subscription_count(), 0u);
+    EXPECT_FALSE(pc_pub->has_subscribers());
+
+    rclcpp::NodeOptions intra_opts;
+    intra_opts.context(ctx).use_intra_process_comms(true);
+    auto intra_node = std::make_shared<rclcpp::Node>("pc_intra_sub_node", intra_opts);
+    auto intra_sub = intra_node->create_subscription<sensor_msgs::msg::PointCloud2>(
+      "test_gate_points", rclcpp::SensorDataQoS(),
+      [](sensor_msgs::msg::PointCloud2::UniquePtr) {});
+
+    EXPECT_GE(pc_pub->get_intra_process_subscription_count(), 1u);
+    EXPECT_TRUE(pc_pub->has_subscribers());
+    (void)intra_sub;
+  }
+
+  // 2) VanjeeRosWrapper 全话题订阅门控：零订阅不拷包，进程内订阅放行全 5 类话题
+  auto opts = make_750e_test_options(ctx, "vanjee_gating_wrapper", true, 23205);
+  auto overrides = opts.parameter_overrides();
+  for (auto & p : overrides) {
+    if (p.get_name() == "publish.aw_points" || p.get_name() == "publish.aw_points_ex" ||
+        p.get_name() == "publish.pointcloud_raw" || p.get_name() == "publish.packets") {
+      p = rclcpp::Parameter(p.get_name(), true);
+    }
+  }
+  opts.parameter_overrides(overrides);
+  auto wrapper = std::make_shared<TestableVanjeeRosWrapper>(opts);
+
+  connections::UdpSocket::RxMetadata meta{};
+  meta.timestamp_ns = 5'963'259'999'995ULL;
+  const auto pkt = vanjee_test::make_closing_real_750e_msop_packet();
+
+  // 零订阅时注入第一包：不得缓存到 current_scan_packets_msg
+  wrapper->inject_rx_packet(pkt, meta);
+
+  rclcpp::NodeOptions intra_sub_opts;
+  intra_sub_opts.context(ctx).use_intra_process_comms(true);
+  auto intra_sub_node = std::make_shared<rclcpp::Node>("intra_gating_observer", intra_sub_opts);
+
+  std::mutex mtx;
+  size_t vanjee_cnt = 0;
+  size_t aw_cnt = 0;
+  size_t aw_ex_cnt = 0;
+  size_t raw_cnt = 0;
+  size_t pkts_msg_cnt = 0;
+  size_t pkts_inner_cnt = 0;
+  std::vector<std::string> raw_field_names;
+
+  auto sub_vanjee = intra_sub_node->create_subscription<sensor_msgs::msg::PointCloud2>(
+    "vanjee_points", rclcpp::SensorDataQoS(),
+    [&](sensor_msgs::msg::PointCloud2::UniquePtr) {
+      std::lock_guard lock(mtx);
+      ++vanjee_cnt;
+    });
+  auto sub_aw = intra_sub_node->create_subscription<sensor_msgs::msg::PointCloud2>(
+    "aw_points", rclcpp::SensorDataQoS(),
+    [&](sensor_msgs::msg::PointCloud2::UniquePtr) {
+      std::lock_guard lock(mtx);
+      ++aw_cnt;
+    });
+  auto sub_aw_ex = intra_sub_node->create_subscription<sensor_msgs::msg::PointCloud2>(
+    "aw_points_ex", rclcpp::SensorDataQoS(),
+    [&](sensor_msgs::msg::PointCloud2::UniquePtr) {
+      std::lock_guard lock(mtx);
+      ++aw_ex_cnt;
+    });
+  auto sub_raw = intra_sub_node->create_subscription<sensor_msgs::msg::PointCloud2>(
+    "pointcloud_raw", rclcpp::SensorDataQoS(),
+    [&](sensor_msgs::msg::PointCloud2::UniquePtr msg) {
+      std::lock_guard lock(mtx);
+      ++raw_cnt;
+      raw_field_names.clear();
+      for (const auto & f : msg->fields) {
+        raw_field_names.push_back(f.name);
+      }
+    });
+  auto sub_pkts = intra_sub_node->create_subscription<nebula_msgs::msg::NebulaPackets>(
+    "vanjee_packets", rclcpp::SensorDataQoS(),
+    [&](nebula_msgs::msg::NebulaPackets::UniquePtr msg) {
+      std::lock_guard lock(mtx);
+      ++pkts_msg_cnt;
+      pkts_inner_cnt = msg->packets.size();
+    });
+
+  rclcpp::ExecutorOptions exec_opts;
+  exec_opts.context = ctx;
+  rclcpp::executors::SingleThreadedExecutor exec(exec_opts);
+  exec.add_node(wrapper);
+  exec.add_node(intra_sub_node);
+
+  // 不等待 DDS 发现超时，直接依靠进程内订阅匹配后注入第二包
+  wrapper->inject_rx_packet(pkt, meta);
+
+  const auto deadline = std::chrono::steady_clock::now() + 1000ms;
+  while (std::chrono::steady_clock::now() < deadline) {
+    exec.spin_some();
+    {
+      std::lock_guard lock(mtx);
+      if (vanjee_cnt >= 1 && aw_cnt >= 1 && aw_ex_cnt >= 1 && raw_cnt >= 1 && pkts_msg_cnt >= 1) {
+        break;
+      }
+    }
+    std::this_thread::sleep_for(5ms);
+  }
+
+  {
+    std::lock_guard lock(mtx);
+    EXPECT_EQ(vanjee_cnt, 1u);
+    EXPECT_EQ(aw_cnt, 1u);
+    EXPECT_EQ(aw_ex_cnt, 1u);
+    EXPECT_EQ(raw_cnt, 1u);
+    EXPECT_EQ(pkts_msg_cnt, 1u);
+    // 仅含第二包，证明零订阅期间第一包未执行包拷贝缓存
+    EXPECT_EQ(pkts_inner_cnt, 1u);
+    EXPECT_EQ(
+      raw_field_names,
+      (std::vector<std::string>{"x", "y", "z", "intensity", "ring", "timestamp"}));
+  }
+
+  // 3) 跨进程 DDS 订阅者同样放行
+  rclcpp::NodeOptions dds_sub_opts;
+  dds_sub_opts.context(ctx).use_intra_process_comms(false);
+  auto dds_sub_node = std::make_shared<rclcpp::Node>("dds_gating_observer", dds_sub_opts);
+  size_t dds_vanjee_cnt = 0;
+  auto sub_dds = dds_sub_node->create_subscription<sensor_msgs::msg::PointCloud2>(
+    "vanjee_points", rclcpp::SensorDataQoS(),
+    [&](sensor_msgs::msg::PointCloud2::SharedPtr) {
+      std::lock_guard lock(mtx);
+      ++dds_vanjee_cnt;
+    });
+  exec.add_node(dds_sub_node);
+
+  const auto dds_discover = std::chrono::steady_clock::now() + 1000ms;
+  while (std::chrono::steady_clock::now() < dds_discover &&
+         wrapper->count_subscribers("vanjee_points") < 2u) {
+    exec.spin_some();
+    std::this_thread::sleep_for(5ms);
+  }
+  wrapper->inject_rx_packet(pkt, meta);
+  const auto dds_wait = std::chrono::steady_clock::now() + 1000ms;
+  while (std::chrono::steady_clock::now() < dds_wait) {
+    exec.spin_some();
+    {
+      std::lock_guard lock(mtx);
+      if (dds_vanjee_cnt >= 1u) break;
+    }
+    std::this_thread::sleep_for(5ms);
+  }
+  {
+    std::lock_guard lock(mtx);
+    EXPECT_GE(dds_vanjee_cnt, 1u);
+  }
+
+  ctx->shutdown("test done");
+}
+
+TEST(VanjeeRosWrapperTest, OfflineMultiInstanceConcurrentPlaybackInMtExecutor)
+{
+  auto ctx = std::make_shared<rclcpp::Context>();
+  ctx->init(0, nullptr);
+
+  struct InstanceSpec
+  {
+    const char * name;
+    const char * ns;
+    const char * yaml;
+    const char * expected_frame_id;
+    std::vector<uint8_t> packet;
+    uint32_t stamp_sec;
+    uint32_t stamp_nsec;
+  };
+
+  auto make_760_closing_pkt = [](uint32_t sec, uint32_t nsec) {
+    vanjee_test::HeaderSpec spec{};
+    spec.lidar_type = 0x0201;
+    spec.pkt_id = 1;
+    spec.total_pkt_num = 1;
+    spec.rpm = 30000;
+    spec.clock_source = 3;
+    spec.timestamp_s = sec;
+    spec.timestamp_ns = nsec;
+    return vanjee_test::make_760_v1_1_packet(spec, [](uint16_t ch) {
+      return std::make_tuple<uint16_t, uint8_t, uint8_t>(5000 + ch, 50, 0);
+    });
+  };
+  const auto pkt_750e = vanjee_test::make_closing_real_750e_msop_packet();
+
+  const std::vector<InstanceSpec> specs{
+    {"vanjee_front", "/sensing/lidar/front", "Vanjee760_front.param.yaml", "front_lidar",
+     make_760_closing_pkt(5963u, 111000000u), 5963u, 111000000u},
+    {"vanjee_rear", "/sensing/lidar/rear", "Vanjee760_rear.param.yaml", "rear_lidar",
+     make_760_closing_pkt(5963u, 222000000u), 5963u, 222000000u},
+    {"vanjee_left", "/sensing/lidar/left", "Vanjee750_left.param.yaml", "left_lidar",
+     pkt_750e, 5963u, 219999995u},
+    {"vanjee_right", "/sensing/lidar/right", "Vanjee750_right.param.yaml", "right_lidar",
+     pkt_750e, 5963u, 219999995u},
+  };
+
+  std::vector<std::shared_ptr<VanjeeRosWrapper>> wrappers;
+  wrappers.reserve(specs.size());
+  for (const auto & s : specs) {
+    rclcpp::NodeOptions opts;
+    opts.context(ctx);
+    opts.arguments({
+      "--ros-args",
+      "--params-file", config_dir() + "/" + s.yaml,
+      "-r", std::string("__node:=") + s.name,
+      "-r", std::string("__ns:=") + s.ns,
+      "-r", "vanjee_points:=pointcloud_raw_ex",
+    });
+    opts.parameter_overrides({{"launch_hw", false}});
+    wrappers.push_back(std::make_shared<VanjeeRosWrapper>(opts));
+  }
+
+  rclcpp::NodeOptions helper_opts;
+  helper_opts.context(ctx).use_intra_process_comms(true);
+  auto helper = std::make_shared<rclcpp::Node>("offline_mt_helper", helper_opts);
+
+  std::mutex mtx;
+  std::vector<sensor_msgs::msg::PointCloud2::UniquePtr> clouds(specs.size());
+  std::vector<rclcpp::Publisher<nebula_msgs::msg::NebulaPackets>::SharedPtr> pubs;
+  std::vector<rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr> subs;
+  for (size_t i = 0; i < specs.size(); ++i) {
+    const std::string pkt_topic = std::string(specs[i].ns) + "/vanjee_packets";
+    const std::string cloud_topic = std::string(specs[i].ns) + "/pointcloud_raw_ex";
+    pubs.push_back(
+      helper->create_publisher<nebula_msgs::msg::NebulaPackets>(pkt_topic, rclcpp::SensorDataQoS()));
+    subs.push_back(helper->create_subscription<sensor_msgs::msg::PointCloud2>(
+      cloud_topic, rclcpp::SensorDataQoS(),
+      [&, i](sensor_msgs::msg::PointCloud2::UniquePtr msg) {
+        std::lock_guard lock(mtx);
+        clouds[i] = std::move(msg);
+      }));
+  }
+
+  rclcpp::ExecutorOptions exec_opts;
+  exec_opts.context = ctx;
+  rclcpp::executors::MultiThreadedExecutor exec(exec_opts, 4);
+  for (const auto & w : wrappers) {
+    exec.add_node(w);
+  }
+  exec.add_node(helper);
+  std::thread spin_thread([&exec]() { exec.spin(); });
+
+  // 等待 4 路离线订阅器与容器内点云订阅匹配就绪
+  const auto ready_deadline = std::chrono::steady_clock::now() + 1500ms;
+  while (std::chrono::steady_clock::now() < ready_deadline) {
+    bool all_ready = true;
+    for (size_t i = 0; i < specs.size(); ++i) {
+      if (pubs[i]->get_subscription_count() == 0 &&
+          pubs[i]->get_intra_process_subscription_count() == 0) {
+        all_ready = false;
+        break;
+      }
+    }
+    if (all_ready) break;
+    std::this_thread::sleep_for(5ms);
+  }
+
+  // 四路并发投递离线数据包
+  std::vector<std::thread> senders;
+  senders.reserve(specs.size());
+  for (size_t i = 0; i < specs.size(); ++i) {
+    senders.emplace_back([&, i]() {
+      nebula_msgs::msg::NebulaPackets msg;
+      msg.header.stamp.sec = static_cast<int32_t>(specs[i].stamp_sec);
+      msg.header.stamp.nanosec = specs[i].stamp_nsec;
+      nebula_msgs::msg::NebulaPacket pkt;
+      pkt.stamp = msg.header.stamp;
+      pkt.data = specs[i].packet;
+      msg.packets.push_back(std::move(pkt));
+      pubs[i]->publish(msg);
+    });
+  }
+  for (auto & t : senders) {
+    t.join();
+  }
+
+  const auto wait_deadline = std::chrono::steady_clock::now() + 2000ms;
+  while (std::chrono::steady_clock::now() < wait_deadline) {
+    bool all_got = true;
+    {
+      std::lock_guard lock(mtx);
+      for (const auto & c : clouds) {
+        if (!c) {
+          all_got = false;
+          break;
+        }
+      }
+    }
+    if (all_got) break;
+    std::this_thread::sleep_for(5ms);
+  }
+
+  {
+    std::lock_guard lock(mtx);
+    for (size_t i = 0; i < specs.size(); ++i) {
+      ASSERT_NE(clouds[i], nullptr) << specs[i].name;
+      EXPECT_EQ(clouds[i]->header.frame_id, specs[i].expected_frame_id) << specs[i].name;
+      EXPECT_EQ(static_cast<uint32_t>(clouds[i]->header.stamp.sec), specs[i].stamp_sec);
+      EXPECT_EQ(clouds[i]->header.stamp.nanosec, specs[i].stamp_nsec);
+      EXPECT_GT(clouds[i]->width, 0u);
+    }
+  }
+
+  exec.cancel();
+  ctx->shutdown("offline mt playback done");
+  spin_thread.join();
+  wrappers.clear();
+}
+
+TEST(VanjeeRosWrapperTest, MultiThreadedContainerOnlineShutdownConvergesInSinglePollWindow)
+{
+  auto ctx = std::make_shared<rclcpp::Context>();
+  ctx->init(0, nullptr);
+
+  const std::vector<const char *> namespaces{
+    "/sensing/lidar/front", "/sensing/lidar/rear", "/sensing/lidar/left", "/sensing/lidar/right"};
+  std::vector<std::shared_ptr<VanjeeRosWrapper>> wrappers;
+  wrappers.reserve(4);
+  for (size_t i = 0; i < 4; ++i) {
+    rclcpp::NodeOptions opts;
+    opts.context(ctx);
+    opts.arguments({
+      "--ros-args",
+      "-r", "__node:=vanjee_mt_" + std::to_string(i),
+      "-r", std::string("__ns:=") + namespaces[i],
+      "-r", "vanjee_points:=pointcloud_raw_ex",
+    });
+    opts.parameter_overrides({
+      {"sensor_model", "Vanjee760"},
+      {"launch_hw", true},
+      {"frame_id", "lidar_" + std::to_string(i)},
+      {"connection.host_ip", "127.0.0.1"},
+      {"connection.sensor_ip", "192.168.10.20"},
+      {"connection.data_port", static_cast<int64_t>(23301 + i)},
+      {"connection.polling_interval_ms", int64_t{50}},
+      {"connection.udp_socket_receive_buffer_size_bytes", int64_t{8000000}},
+      {"decoder.return_mode", "Dual"},
+      {"publish.aw_points", false},
+      {"publish.aw_points_ex", false},
+      {"publish.pointcloud_raw", false},
+      {"publish.packets", false},
+      {"publish.debug", false},
+    });
+    wrappers.push_back(std::make_shared<VanjeeRosWrapper>(opts));
+  }
+
+  rclcpp::ExecutorOptions exec_opts;
+  exec_opts.context = ctx;
+  rclcpp::executors::MultiThreadedExecutor exec(exec_opts, 4);
+  for (const auto & w : wrappers) {
+    exec.add_node(w);
+  }
+  std::thread spin_thread([&exec]() { exec.spin(); });
+
+  std::this_thread::sleep_for(20ms);
+
+  const auto t0 = std::chrono::steady_clock::now();
+  exec.cancel();
+  ctx->shutdown("mt container shutdown");
+  spin_thread.join();
+  wrappers.clear();
+  const auto elapsed_ms =
+    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+      .count();
+  EXPECT_LT(elapsed_ms, 120);
 }
 
 }  // namespace

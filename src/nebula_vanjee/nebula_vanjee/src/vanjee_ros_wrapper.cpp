@@ -90,6 +90,15 @@ drivers::ReturnMode parse_return_mode(const std::string & value)
     return drivers::ReturnMode::FIRST;
   return drivers::ReturnMode::UNKNOWN;
 }
+
+/// 统一订阅门控判据：同时检测跨进程 DDS 与同容器进程内订阅数
+template <typename PublisherPtr>
+bool has_subscribers(const PublisherPtr & publisher)
+{
+  return publisher &&
+         (publisher->get_subscription_count() > 0 ||
+          publisher->get_intra_process_subscription_count() > 0);
+}
 }  // namespace
 
 util::expected<drivers::VanjeeSensorConfiguration, ConfigError>
@@ -401,7 +410,7 @@ void VanjeeRosWrapper::publish_pointcloud_callback(
     pub->publish(std::move(msg));
   };
 
-  if (publishers_.vanjee_points->get_subscription_count() > 0) {
+  if (has_subscribers(publishers_.vanjee_points)) {
     // agnocast 双路径发布器：publish_from 内部按编译门/运行门选 shm loaned
     // 就地填充或堆构造直发（vanjee_agnocast_transport.hpp）
     auto msg = nebula::ros::to_ros_msg(*pointcloud);
@@ -409,18 +418,18 @@ void VanjeeRosWrapper::publish_pointcloud_callback(
     msg.header.frame_id = frame_id_;
     publishers_.vanjee_points->publish_from(msg);
   }
-  if (publishers_.aw_points && publishers_.aw_points->get_subscription_count() > 0) {
+  if (has_subscribers(publishers_.aw_points)) {
     publish_all(
       nebula::ros::to_ros_msg(drivers::convert_point_xyzircaedt_to_point_xyzir(*pointcloud)),
       publishers_.aw_points);
   }
-  if (publishers_.aw_points_ex && publishers_.aw_points_ex->get_subscription_count() > 0) {
+  if (has_subscribers(publishers_.aw_points_ex)) {
     publish_all(
       nebula::ros::to_ros_msg(
         drivers::convert_point_xyzircaedt_to_point_xyziradt(*pointcloud, timestamp_s)),
       publishers_.aw_points_ex);
   }
-  if (publishers_.pointcloud_raw && publishers_.pointcloud_raw->get_subscription_count() > 0) {
+  if (has_subscribers(publishers_.pointcloud_raw)) {
     // Vendor-compatible XYZIRT layout (see PointXYZIRT docs).
     drivers::PointCloud<PointXYZIRT> raw_cloud;
     raw_cloud.reserve(pointcloud->size());
@@ -445,9 +454,7 @@ void VanjeeRosWrapper::receive_cloud_packet_callback(
     metadata.timestamp_ns.has_value() ? *metadata.timestamp_ns : current_system_time_ns();
 
   auto * online_mode = std::get_if<OnlineMode>(&runtime_mode_);
-  if (
-    online_mode && online_mode->packets_pub &&
-    online_mode->packets_pub->get_subscription_count() > 0) {
+  if (online_mode && has_subscribers(online_mode->packets_pub)) {
     if (!online_mode->current_scan_packets_msg) {
       online_mode->current_scan_packets_msg = std::make_unique<nebula_msgs::msg::NebulaPackets>();
     }
@@ -587,12 +594,7 @@ void VanjeeRosWrapper::publish_debug_durations(
   uint64_t receive_duration_ns, uint64_t decode_duration_ns, uint64_t publish_duration_ns) const
 {
   const auto publish_metric = [](const auto & publisher, const uint64_t duration_ns) {
-    if (!publisher) {
-      return;
-    }
-    if (
-      publisher->get_subscription_count() == 0 &&
-      publisher->get_intra_process_subscription_count() == 0) {
+    if (!has_subscribers(publisher)) {
       return;
     }
 

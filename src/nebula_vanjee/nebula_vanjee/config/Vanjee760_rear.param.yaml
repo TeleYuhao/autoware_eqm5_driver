@@ -36,16 +36,15 @@
       azimuth_min_deg: 0.0
       azimuth_max_deg: 360.0
 
-    # 话题发布开关(0f62069 publish.*,12-07 重编启用;两个会话的同名块已合并为单一键):
-    # aw_points/aw_points_ex=legacy 对照口,生产无人消费,关;
-    # debug/*=逐环节耗时口,关;pointcloud_raw=对照输出,留;
-    # packets=离线回放/包级诊断载体,留(发布侧订阅门控,零订阅时闲时开销为零)。
-    # 重开任一项置 true 并重启驱动。全量录包仍勿用 -a。
+    # 话题发布开关（默认严格仅保留 vanjee_points -> pointcloud_raw_ex）：
+    # aw_points/aw_points_ex/debug=无人消费,关;
+    # pointcloud_raw=厂家 XYZIRT 对照口,默认关（做字段比对前改回 true 并重启）;
+    # packets=离线回放/包级诊断载体,默认关（录制回放包前改回 true 并重启;启用时受跨进程+进程内订阅门控）。
     publish:
       aw_points: false
       aw_points_ex: false
-      pointcloud_raw: true
-      packets: true
+      pointcloud_raw: false
+      packets: false
       debug: false
 
     diagnostics:
