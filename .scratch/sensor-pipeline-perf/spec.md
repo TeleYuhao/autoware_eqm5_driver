@@ -1,6 +1,6 @@
 # 车端感知驱动单容器收口与 Orin 硬件加速优化
 
-Status: ready-for-agent
+Status: ready-for-human（Tickets 01–06 已合入，Ticket 07 已完成 Orin 容器 Release 编译与自检，实车上电 A/B 验收待人执行）
 
 > 配套词汇表见根目录 `GLOSSARY.md`；架构边界与被拒绝的替代方案见 `ADR-0003`（及既有 `ADR-0001`、`ADR-0002`）。
 
@@ -85,4 +85,4 @@ EQM5 车端感知驱动链路当前存在四类不必要的 CPU、上下文与�
 ## Further Notes
 
 - **跨平台构建边界**：`x86_64` 开发机缺失 `/usr/src/jetson_multimedia_api` 与 `aarch64` Tegra 多媒体库，相机全硬件编码路径及真实包编译须以 Orin 容器内的 `Release` 构建和板载试跑为最终裁决；本机通过条件编译保护与独立语法/纯逻辑自检保证开发机与 CI 门禁全绿。
-- **车机实测待核项**：上线实测时须重点记录两项基线——① 四雷达合入多线程容器前后的 `tegrastats` CPU/RSS 对比与 `camera_06/07` 在 `trigger_mode=0` 下的实际出流状态；② VIC 在当前 JetPack 6 固件上对 `NVBUF_COLOR_FORMAT_RGB` 的实际支持情况（直接命中直通还是自动走 `BGRA + ARGBToRAW` 退路）。
+- **车机验证进度（2026-12-10）**：已在车端 `192.168.31.203` `autoware-eqm5` 容器验证 `-DEQM5_AGNOCAST=ON`（17 包）与 `-DEQM5_AGNOCAST=OFF`（全仓 21 包）`Release` 编译、`colcon test`（`127/127`）及 `aarch64` `bash src/eqm5_camera/selftest.sh`（162/162 + `libyuv` `I420ToRAW`/`ARGBToRAW` 守卫 + 17/17）；`NvJPEGEncoder::encodeFromFd` 为同步接口（不经异步回调 FIFO，直接按槽透传时间戳；压缩前未知输出长度，故先编入复用 `m_pOutBuf` 再按实际长度直接分配/写入 `PublishDirect`）。实车上电后的 `tegrastats`、像素色差与 `camera_06/07` 实流尚待实机核验（见票 07）。

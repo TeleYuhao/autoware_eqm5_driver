@@ -4,12 +4,12 @@
 `camera_drive/demo` 的 `ros2_demo` 重构而来（迁移背景与决策见
 `docs/adr/0001-*.md`）。
 
-- **单节点** `tztek_camera_node`：7 对 `image + camera_info` publisher。
-  线程模型（票 27 解耦改造，2026-11-12）：**采集回调只做限流 + YUY2→I420
-  转换入帧池**（`include/eqm5_camera/frame_pool.hpp`，有界、满丢本帧保时序），
-  **JPEG 送编由独立编码线程异步完成**，DDS 发布也不在采集回调线程——
-  V4L2 仅 2 块 DMA 缓冲，`JPEGENC_InputData` 编码器忙时可阻塞，留在采集
-  线程会反压 VI overrun 静默停帧（raw 链线程口径见 `src/mgr_camera_raw.h` 头注释）
+- **单节点与组件化双形态**（`TztekCameraNode` 既注册为 `rclcpp_components` 组件 `tztek_camera_component_node`，又保留独立可执行入口 `tztek_camera_node`，保持与下游 `pointcloud_container` 进程隔离）：
+  - **线程与硬件加速模型**（2026-12-10 Orin VIC/NVJPG 改造，见 `docs/adr/0003-*.md`）：
+    - **采集回调只做 `FrameGate` 限流 + 有界硬件池入槽并立即归还 V4L2 缓冲**（池满丢弃当前帧保时序，硬件路径启用 `SetSkipCpuMap(true)` 跳过 CPU 映射），**异步工作线程**完成编码/像素对齐与发布；
+    - **`raw 链`（`rgb8`）**：优先探测 Orin VIC（`NvBufSurf::NvTransform`）直转 `NVBUF_COLOR_FORMAT_RGB`，硬件不支持时自动降级 VIC 输出 `BGRA` 并在发布线程经 `libyuv::ARGBToRAW` 仅做 4→3 字节对齐（无 VIC 时安全回退 CPU 两段 `libyuv`）；
+    - **`compressed 链`（`jpeg`）**：在具备 `/usr/src/jetson_multimedia_api/include/NvJpegEncoder.h` 的 Orin 环境下，VIC 将采集 DMA-BUF 转为 `YUV420` 入三槽硬件池，异步编码线程直调 `NvJPEGEncoder::encodeFromFd` 完成硬件 NVJPG 编码并按实际字节直写发布消息（缺失 Multimedia API 头文件时条件编译自动回退 `libyuv + libjpegenc`）；
+    - **发布消拷贝与双路径**：统一通过 `IImagePub::PublishDirect` 向最终 `std::unique_ptr`（DDS）或借用消息（Agnocast）直填载荷；`-DEQM5_AGNOCAST=ON` + `ENABLE_AGNOCAST=1` 下同步以 1:1 图像同戳通过 DDS 发布 `camera_info`。
 - 话题按 Autoware 规范：`/sensing/camera/camera_0N/image/compressed`（jpeg，缺省）、
   `/sensing/camera/camera_0N/image_raw`（raw rgb8 直喂）、`.../camera_info`
 - frame_id `camera_0N_optical_link`；内参硬编码于
@@ -119,10 +119,8 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true gate_log:=/tmp/eqm5_ins
 
 ## 容器与 agnocast（归档参考）
 
-- DDS/agnocast 双路径发布器已内置：编译期 `-DEQM5_AGNOCAST=ON` + 运行期
-  `ENABLE_AGNOCAST=1` 切换（缺省纯 DDS，行为与历史逐位一致）；agnocast 触点
-  隔离在 `src/eqm5_camera/src/agnocast_transport.hpp`。
-- 车测卡与设备透传历史参考已归档至 `docs/archive/容器化与agnocast车测指南.md` 与 `docs/archive/device-passthrough.md`；容器内自检：`container/check_env.sh`；架构决策：`docs/adr/0002`。
+- **DDS/agnocast 双路径发布器已内置**：编译期 `-DEQM5_AGNOCAST=ON` + 运行期 `ENABLE_AGNOCAST=1` 切换（缺省纯 DDS），`CMakeLists.txt` 按 `autoware_agnocast_wrapper` 链接并将 `camera_info` 维持 1:1 同戳 DDS 发布；agnocast 触点隔离在 `src/eqm5_camera/src/agnocast_transport.hpp`。
+- 容器与 agnocast 车测历史参考已归档至 `docs/archive/容器化与agnocast车测指南.md` 与 `docs/archive/device-passthrough.md`；容器内自检：`container/check_env.sh`；架构决策：`docs/adr/0002` 与 `docs/adr/0003`。
 
 ## 测试与守卫
 
@@ -134,20 +132,13 @@ bash src/eqm5_camera/selftest.sh    # 六段守卫：纯逻辑（掩码/端口�
                                     # x64 可跑，退出码即结果
 ```
 
-aarch64 上 selftest 额外链接 vendored libyuv 跑 **I420ToRAW 字节序守卫**
-（红/蓝纯色探测帧防红蓝互换）；libyuv 无 YUY2→RGB24 直达函数，raw 链保持
-YUY2→I420→rgb8 两步（与旧版逐位一致）。
+aarch64 上 selftest 额外链接 vendored libyuv 跑 **I420ToRAW 与 ARGBToRAW 字节序守卫**
+（红/蓝纯色探测帧防红蓝互换）；语法守卫同时覆盖默认路径、`EQM5_AGNOCAST_ENABLED=1`
+与 `EQM5_HAS_JETSON_MMAPI=1` 桩头条件分支；若 VIC `NVBUF_COLOR_FORMAT_RGB`
+探测失败，raw 链自动降级 VIC `BGRA + ARGBToRAW`（或 CPU 回退）。
 
 ## 已知事项 / 遗留
 
 1. 物理身份已于 2026-11-24 实车核对，见“相机身份与标定档案”；换相机或重新接线后需重新核验。
-2. JPEG 链时间戳借 FIFO 队列传递（旧版借"文件名字符串+sscanf"传同一值，
-   等价改造无磁盘 IO）；SDK `JPEGENC_MODE_MEMORY` 内存回调改造已落票
-  `.scratch/perf-headroom/issues/16-camera-jpegenc-memory-mode.md`（wontfix 候选）。
-3. 已废弃的 `camera_drive/demo/ros2_demo` 二进制已清理移除。
-4. 上车验收清单：换相机或重接线后复核 camera_0N 物理对应及内外参（含 sensor_kit_calibration.yaml 外参行序）；raw 模式 ≥60s 长稳
-   重点观察第 8~10s 是否停帧（`ros2 topic hz`）；重启后免 sudo 直起（udev 生效）；
-   `ros2 topic hz /sensing/camera/camera_01/image/compressed` ≈ fps_cap。
-5. 票 27（JPEG 送编解耦）车机验收项：与旧版 jpeg 输出 md5 一致、7 路 10Hz
-   满帧、1h 长稳无停帧、Ctrl-C 关停干净（stop→join→destroyHandle 幂等）——
-   随下次车机窗口执行。
+2. 已废弃的 `camera_drive/demo/ros2_demo` 二进制已清理移除。
+3. 上车验收清单见 `.scratch/sensor-pipeline-perf/issues/07-orin-build-and-vehicle-ab.md`（Orin 容器 `ON`/`OFF` 双路径编译与 `aarch64` `selftest.sh` 已于 2026-12-10 通过，其余实车指标待上电实测）：换相机或重接线后复核内外参；`raw 链` 记录 VIC 探测结论（`RGB` vs `BGRA`）、色差及 `tegrastats` CPU/`GR3D`；`compressed 链` 验 DMABUF JPEG 解压/同戳/`ENABLE_AGNOCAST=1` 与长稳；复核 `mask:=223` + `trigger_mode=0` 下 `camera_06/07` 实流状态。

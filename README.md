@@ -38,7 +38,7 @@ official_driver/
 │   ├── ops/                # 运维脚本（录包 rosbag_record.sh / 全停 stop_all_ros.sh / 分终端调试 start_all_sensors_terminals.sh / cyclonedds_eno1.xml）
 │   ├── diag/               # 诊断与分析（eqm5_smoke_test.sh / analyze_trip.py / ins570d_diag/）
 │   └── calib/              # 标定工具（calib_camera_latency.py 与合成单测）
-├── docs/                   # ADR（启动退役/容器化+agnocast）、授时方案、agents 约定
+├── docs/                   # ADR（0001 启动退役 / 0002 容器化+agnocast / 0003 单容器+相机硬件加速）、授时方案、agents 约定
 └── install/ build/ log/    # colcon 产物（不应上传仓库）
 ```
 
@@ -155,7 +155,7 @@ source install/setup.bash
 ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml
 ```
 
-一台 launch 拉起 4 个节点实例，按配置文件区分 IP/端口，话题按 namespace 归位：
+一台 launch 默认在单个独立多线程组件容器 `/vanjee_container`（`rclcpp_components/component_container_mt`）内加载 4 路 `VanjeeRosWrapper` 组件，按配置文件区分 IP/端口，话题按绝对 namespace 归位（支持 `container_pkg`/`container_exec` 切 Agnocast 容器，或传 `standalone:=true` 退回 4 个独立 `vanjee_ros_wrapper_minimal` 进程）：
 
 | 雷达 | 传感器 IP | 主机端口 | frame_id | 话题前缀 |
 |---|---|---|---|---|
@@ -164,8 +164,7 @@ ros2 launch nebula_vanjee vanjee_eqm5_all.launch.xml
 | 750 左 | 192.168.10.40 | 4001 | `left_lidar` | `/sensing/lidar/left/` |
 | 750 右 | 192.168.10.50 | 5001 | `right_lidar` | `/sensing/lidar/right/` |
 
-每路输出两个点云话题：`pointcloud_raw_ex`（Autoware 预处理链输入，
-PointXYZIRCAEDT）和 `pointcloud_raw`（厂家 XYZIRT，自检/对比用）。
+生产参数（4 份 yaml）默认仅发布下游实际消费的 `pointcloud_raw_ex`（Autoware 预处理链输入，PointXYZIRCAEDT，经 `publish_direct` 单次填充发布）；`pointcloud_raw`（厂家 XYZIRT）与 `packets` 默认设为 `false` 不再在 ROS 图中广告，需要对比/回放调试时可重开并同时受跨进程 DDS 与容器内进程内订阅计数门控。四份配置统一对齐 `8000000` 字节（8 MB）UDP 接收缓冲与 `polling_interval_ms: 50`（支持容器并行停机收敛）。
 
 ```bash
 ros2 topic hz /sensing/lidar/front/pointcloud_raw_ex   # 期望 ~10 Hz
@@ -192,13 +191,14 @@ ros2 launch eqm5_camera camera.launch.py wait_gate:=true    # 等 INS 授时门�
 参数原样映射）；脚本其余功能（demo/jpg/rtsp/show/init/parm/diag）不变。
 采集缺省自由运行 `trigger_mode=0`（2026-12-07 起授时链优先：硬件触发初始化会盖掉 CPLD 时间寄存器使 GPRMC/PPS 死锁；freerun 下 camera_06/07 为触发依赖型不出流，两难待厂家，见 `docs/INS掉帧60Hz根因-SPI控制器运行时休眠.md` §7）；发布限流 `fps_cap` 缺省 10——只丢发布帧不改采集。
 
-> **RT 护航（2026-11-11 实车根治，cb8cba2）**：TZTEK `libgeccam` 内部 20+ 线程
-> 写死 `SCHED_RR 90` 独占实时调度，曾把普通进程（rear 雷达/concat）饿成突发式
-> 成批调度。现在自家线程默认 `SCHED_OTHER`（env `EQM5_CAMERA_RT_PRIO=1..99`
-> 可恢复旧版 90），`camera.launch.py` 默认拉起 `rt_demote_watchdog.sh` 每 2s
-> 把 SDK 进程内残余 RR/FIFO 线程降级（设 RT_PRIO 时自动退避）。全开形态实测：
-> RR 线程 = 0，7 路相机满帧 9.7~9.9 Hz，雷达恢复 8.3~9.1 Hz 平滑到达。
-> 细节见 `src/eqm5_camera/README.md`。
+> **RT 护航（2026-11-11 实车根治，2026-11-13 归因勘误）**：静态符号审计证实
+> `libgeccam` 本身不自建 RT 线程；旧版主线程设 `SCHED_RR 90` 后因 POSIX 默认
+> `PTHREAD_INHERIT_SCHED` 遗传给 SDK 工作线程，曾把普通进程（rear 雷达/concat）
+> 饿成突发式成批调度。现在节点线程默认 `SCHED_OTHER`（独立入口下设 env
+> `EQM5_CAMERA_RT_PRIO=1..99` 可恢复旧版优先级），`camera.launch.py` 默认拉起
+> `rt_demote_watchdog.sh` 每 2s 将残余 `SCHED_RR`/`SCHED_FIFO` 线程降级，防范实时
+> 调度继承残余。全开形态实测：RR 线程 = 0，7 路相机满帧 9.7~9.9 Hz，雷达恢复
+> 8.3~9.1 Hz 平滑到达。细节见 `src/eqm5_camera/README.md` 与 `docs/adr/0003-*.md`。
 
 ```bash
 ros2 topic list | grep -E "compressed|image_raw|camera_info"   # 确认话题出现
@@ -311,7 +311,7 @@ ros2 launch eqm5_vehicle_interface vehicle_interface.launch.xml   # 台架单测
 | 话题 | 来源 | 频率（2026-10-22 全系统实测） |
 |---|---|---|
 | `/sensing/lidar/{front,rear,left,right}/pointcloud_raw_ex` | Vanjee 雷达 | 10.0 Hz ×4（std ≤4ms） |
-| `/sensing/lidar/.../pointcloud_raw` | Vanjee 雷达（厂家格式） | 10.0 Hz ×4 |
+| `/sensing/lidar/.../pointcloud_raw` | Vanjee 雷达（厂家格式，默认 `false` 关闭；重开受订阅门控） | 10.0 Hz ×4（重开时） |
 | `/sensing/imu/imu_data` | INS570D | 100.1 Hz（std 1.9ms） |
 | `/sensing/gnss/fix` | INS570D | 100.1 Hz |
 | `/sensing/gnss/heading_deg` | INS570D | ~100 Hz |
